@@ -561,6 +561,76 @@ function _estadoOperativo(doc) {
 }
 
 // ════════════════════════════════════════════════════════════════
+// VISOR PDF MULTIPLATAFORMA (Chrome + Android WebView)
+// No depende del visor PDF nativo del navegador: dibuja cada página
+// en canvas mediante PDF.js. Esto evita las hojas blancas en WebView.
+// ════════════════════════════════════════════════════════════════
+function _sfCargarPDFJS() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (window._sfPdfJsPromise) return window._sfPdfJsPromise;
+    window._sfPdfJsPromise = new Promise((resolve, reject) => {
+        const sources = [
+            ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'],
+            ['https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js']
+        ];
+        const cargar = index => {
+            if (index >= sources.length) { reject(new Error('No se pudo cargar el visor PDF. Comprobá tu conexión a Internet.')); return; }
+            const script = document.createElement('script');
+            script.src = sources[index][0];
+            script.async = true;
+            script.onload = () => {
+                if (!window.pdfjsLib) { script.remove(); cargar(index + 1); return; }
+                window.pdfjsLib.GlobalWorkerOptions.workerSrc = sources[index][1];
+                resolve(window.pdfjsLib);
+            };
+            script.onerror = () => { script.remove(); cargar(index + 1); };
+            document.head.appendChild(script);
+        };
+        cargar(0);
+    });
+    return window._sfPdfJsPromise;
+}
+
+async function _sfRenderizarPDF(contenedor, fuente) {
+    if (!contenedor) throw new Error('No se encontró el área de visualización del PDF.');
+    contenedor.innerHTML = '<div style="padding:24px;text-align:center;color:#cbd5e1;">Preparando documento…</div>';
+    const pdfjs = await _sfCargarPDFJS();
+    let bytes;
+    if (typeof fuente === 'string') {
+        const response = await fetch(fuente);
+        if (!response.ok) throw new Error('No se pudo leer el archivo PDF (' + response.status + ').');
+        bytes = new Uint8Array(await response.arrayBuffer());
+    } else {
+        bytes = fuente instanceof Uint8Array ? fuente : new Uint8Array(fuente);
+    }
+    if (!bytes || bytes.length < 8 || String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-') {
+        throw new Error('El archivo recibido no tiene un formato PDF válido.');
+    }
+    const loadingTask = pdfjs.getDocument({ data: bytes, isEvalSupported: false });
+    const pdf = await loadingTask.promise;
+    contenedor.innerHTML = '';
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const base = page.getViewport({ scale: 1 });
+        const available = Math.max(280, contenedor.clientWidth - 28);
+        const scale = Math.min(2, Math.max(0.65, available / base.width));
+        const viewport = page.getViewport({ scale });
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'width:100%;display:flex;justify-content:center;padding:12px 8px;box-sizing:border-box;';
+        const canvas = document.createElement('canvas');
+        canvas.style.cssText = 'display:block;width:min(100%,' + Math.ceil(viewport.width) + 'px);height:auto;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.28);';
+        canvas.width = Math.ceil(viewport.width * ratio);
+        canvas.height = Math.ceil(viewport.height * ratio);
+        wrap.appendChild(canvas);
+        contenedor.appendChild(wrap);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        await page.render({ canvasContext: ctx, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null }).promise;
+    }
+    return pdf.numPages;
+}
+
+// ════════════════════════════════════════════════════════════════
 //  📄 VER PDF — busca la factura en la carpeta Drive "Facturas Support"
 //  por número de factura y la muestra como vista previa.
 // ════════════════════════════════════════════════════════════════
@@ -698,11 +768,14 @@ function _visorSeleccionar(i) {
     window._visorIdx = i;
     const sel = it.entry.res.seleccionado;
     const $ = id => document.getElementById(id);
-    if ($('_visor-iframe'))  $('_visor-iframe').src = it.entry.url + '#toolbar=1&navpanes=0&view=FitH';
-    if ($('_visor-nombre'))  $('_visor-nombre').textContent = sel.name;
-    if ($('_visor-drive'))   $('_visor-drive').href = sel.driveUrl;
+    if ($('_visor-nombre'))  $('_visor-nombre').textContent = sel.name || 'Comprobante PDF';
+    if ($('_visor-drive'))   $('_visor-drive').href = sel.driveUrl || '#';
     window._visorUrlActual = it.entry.url;
     document.querySelectorAll('#_visor-factura .visor-tab').forEach((b, k) => b.classList.toggle('activo', k === i));
+    const pages = $('_visor-pdf-pages');
+    if (pages) _sfRenderizarPDF(pages, it.entry.url).catch(err => {
+        pages.innerHTML = `<div style="padding:24px;text-align:center;color:#fecaca;">No se pudo mostrar el PDF: ${String(err.message || err)}<br><br><button onclick="window.open(window._visorUrlActual, '_blank')" style="padding:9px 14px;border:0;border-radius:8px;background:#2563eb;color:white;font-weight:800;">Abrir / Descargar comprobante</button></div>`;
+    });
 }
 
 function _mostrarVisorFactura(doc, entryF, entryN, avisos) {
@@ -752,7 +825,7 @@ function _mostrarVisorFactura(doc, entryF, entryN, avisos) {
             ${tabs}
             ${aviso}
             ${otros}
-            <iframe id="_visor-iframe" style="flex:1; width:100%; border:0; background:#525659;"></iframe>
+            <div id="_visor-pdf-pages" style="flex:1;min-height:0;width:100%;overflow:auto;background:#525659;overscroll-behavior:contain;"></div>
         </div>`;
     ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
     document.body.appendChild(ov);
@@ -1245,7 +1318,7 @@ function verHistorialPDFs() {
 }
 
 // ── Abrir PDF desde el historial local ──────────────────────────
-function abrirPDFDesdeHistorial(idx) {
+async function abrirPDFDesdeHistorial(idx) {
     const historial = window._historialFiltrado || [];
     const entrada   = historial[idx];
     if (!entrada || !entrada.base64) {
@@ -1253,13 +1326,32 @@ function abrirPDFDesdeHistorial(idx) {
         return;
     }
     try {
-        const bytes  = atob(entrada.base64);
-        const arr    = new Uint8Array(bytes.length);
-        for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
-        const blob   = new Blob([arr], { type: 'application/pdf' });
-        const url    = URL.createObjectURL(blob);
-        window.open(url, '_blank');
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        const raw = atob(entrada.base64);
+        const arr = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        const blob = new Blob([arr], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        document.getElementById('_visor-historial-pdf')?.remove();
+        const overlay = document.createElement('div');
+        overlay.id = '_visor-historial-pdf';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:100010;background:rgba(2,6,23,.92);display:flex;flex-direction:column;padding:10px;box-sizing:border-box;';
+        overlay.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0 10px;color:#fff;">
+          <b style="flex:1;min-width:140px;">${String(entrada.nombre || 'Documento PDF').replace(/[<>]/g,'')}</b>
+          <button id="_hist-pdf-open" style="padding:9px 12px;border:1px solid #475569;border-radius:8px;background:#1e293b;color:#fff;font-weight:800;">Abrir externo</button>
+          <button id="_hist-pdf-down" style="padding:9px 12px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:800;">Descargar</button>
+          <button id="_hist-pdf-close" style="padding:9px 12px;border:0;border-radius:8px;background:#dc2626;color:#fff;font-weight:900;">Cerrar</button>
+        </div><div id="_hist-pdf-status" style="color:#e2e8f0;text-align:center;padding:12px;">Cargando documento…</div>
+        <div id="_hist-pdf-pages" style="display:none;flex:1;min-height:0;overflow:auto;background:#525659;border-radius:8px;"></div>`;
+        document.body.appendChild(overlay);
+        const close = () => { overlay.remove(); URL.revokeObjectURL(url); };
+        overlay.querySelector('#_hist-pdf-close').onclick = close;
+        overlay.querySelector('#_hist-pdf-open').onclick = () => window.open(url, '_blank');
+        overlay.querySelector('#_hist-pdf-down').onclick = () => { const a=document.createElement('a');a.href=url;a.download=entrada.nombre||'Documento.pdf';document.body.appendChild(a);a.click();a.remove(); };
+        overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+        const pages = overlay.querySelector('#_hist-pdf-pages');
+        pages.style.display = 'block';
+        await _sfRenderizarPDF(pages, arr);
+        overlay.querySelector('#_hist-pdf-status').style.display = 'none';
     } catch(e) {
         mostrarMensaje('Error al abrir el PDF: ' + e.message, 'error');
     }
@@ -1564,7 +1656,7 @@ async function abrirPDFPresupuestoEmitido(id, driveUrl) {
       <button id="_ppto-pdf-close" style="padding:9px 13px;border:0;border-radius:9px;background:#dc2626;color:#fff;font-weight:900;">✕ Cerrar</button>
     </div>
     <div id="_ppto-pdf-status" style="color:#e2e8f0;text-align:center;padding:12px;">Cargando presupuesto...</div>
-    <iframe id="_ppto-pdf-frame" title="Vista previa del presupuesto" style="display:none;flex:1;width:100%;min-height:0;border:0;border-radius:8px;background:#fff;"></iframe>`;
+    <div id="_ppto-pdf-pages" role="document" aria-label="Vista previa del presupuesto" style="display:none;flex:1;min-height:0;width:100%;overflow:auto;border-radius:8px;background:#525659;"></div>`;
     document.body.appendChild(overlay);
     let objectUrl='';
     const close=()=>{overlay.remove();if(objectUrl)URL.revokeObjectURL(objectUrl);};
@@ -1577,20 +1669,26 @@ async function abrirPDFPresupuestoEmitido(id, driveUrl) {
       const raw=atob(result.base64), bytes=new Uint8Array(raw.length);
       for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
       objectUrl=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
-      const frame=overlay.querySelector('#_ppto-pdf-frame');
-      frame.src=objectUrl; frame.style.display='block';
+      const pages=overlay.querySelector('#_ppto-pdf-pages');
+      pages.style.display='block';
+      await _sfRenderizarPDF(pages, bytes);
       overlay.querySelector('#_ppto-pdf-status').style.display='none';
       overlay.querySelector('#_ppto-pdf-download').onclick=()=>{
         const a=document.createElement('a');a.href=objectUrl;a.download=result.nombre||`Presupuesto_${id}.pdf`;document.body.appendChild(a);a.click();a.remove();
       };
       overlay.querySelector('#_ppto-pdf-print').onclick=()=>{
-        try { frame.contentWindow.focus(); frame.contentWindow.print(); }
-        catch(e) { window.open(objectUrl,'_blank'); }
+        const tab=window.open(objectUrl,'_blank');
+        if (!tab) mostrarMensaje('Permití las ventanas emergentes para imprimir el PDF.', 'error');
       };
     } catch(e) {
-      overlay.querySelector('#_ppto-pdf-status').textContent='No se pudo cargar el PDF: '+(e.message||e);
-      overlay.querySelector('#_ppto-pdf-download').style.display='none';
-      overlay.querySelector('#_ppto-pdf-print').style.display='none';
+      overlay.querySelector('#_ppto-pdf-status').textContent='No se pudo visualizar el PDF: '+(e.message||e)+'. Podés intentar abrirlo desde Drive o descargarlo.';
+      if (!objectUrl) {
+        overlay.querySelector('#_ppto-pdf-download').style.display='none';
+        overlay.querySelector('#_ppto-pdf-print').style.display='none';
+      } else {
+        overlay.querySelector('#_ppto-pdf-download').onclick=()=>{ const a=document.createElement('a');a.href=objectUrl;a.download=`Presupuesto_${id}.pdf`;document.body.appendChild(a);a.click();a.remove(); };
+        overlay.querySelector('#_ppto-pdf-print').onclick=()=>window.open(objectUrl,'_blank');
+      }
     }
 }
 
