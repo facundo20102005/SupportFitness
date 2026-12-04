@@ -24,6 +24,7 @@ async function obtenerDolar() {
 
 // Cache global del cronograma cargado desde Sheet
 let cronogramaZonasDinamico = null;
+let anioCronogramaDinamico = null;
 
 async function cargarDatosBase() {
     try {
@@ -31,7 +32,7 @@ async function cargarDatosBase() {
         const [datosViejos, resultadoAnual, datosAbonos] = await Promise.all([
             llamarAPI({ accion: "obtenerRegistroHistorico" }),
             llamarAPI({ accion: "obtenerCronogramaDesdeSheet" }).catch(() => ({ zonas: [], historial: [] })),
-            llamarAPI({ accion: "obtenerAbonosBD" }).catch(() => [])
+            llamarAPI({ accion: "obtenerAbonosTecnico" }).catch(() => [])
         ]);
         window.listaAbonosGlobal = datosAbonos || [];
 
@@ -47,6 +48,7 @@ async function cargarDatosBase() {
         // Guardar el cronograma dinámico si se cargó correctamente
         if (resultadoAnual.zonas && resultadoAnual.zonas.length > 0) {
             cronogramaZonasDinamico = resultadoAnual.zonas;
+            anioCronogramaDinamico = Number(resultadoAnual.anio) || new Date().getFullYear();
             console.log(`✅ Cronograma cargado desde Sheet: ${cronogramaZonasDinamico.length} zonas`);
         } else {
             // Fallback: usar el cronograma hardcodeado
@@ -126,41 +128,41 @@ function initDB() {
 
 function guardarOfflineBD(data) {
     return new Promise((resolve, reject) => {
-        // Generar hash único basado en técnico + gimnasio + motivo + timestamp truncado
-        // Truncamos a 1 minuto para que reenvíos accidentales del mismo formulario
-        // en el mismo minuto NO generen duplicados.
-        var tsMinuto = Math.floor(Date.now() / 60000); // cambia cada minuto
-        var hashStr  = (data.tecnico || '') + '|' + (data.gimnasio || '') + '|' +
-                       (data.motivos || '') + '|' + tsMinuto;
-        var hash = hashStr.split('').reduce(function(acc, c) {
-            return ((acc << 5) - acc + c.charCodeAt(0)) | 0;
-        }, 0).toString(36);
+        // Los registros antiguos pueden no tener ID; asignarlo una sola vez antes de guardarlos.
+        if (!data._submitId) {
+            data._submitId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+                ? crypto.randomUUID()
+                : Date.now().toString(36) + Math.random().toString(36).slice(2);
+        }
 
-        data._hash    = hash;   // guardamos el hash en el dato
-        data._savedAt = new Date().toISOString();
+        // El índice hash existente se conserva por compatibilidad con IndexedDB v2,
+        // pero ahora representa el ID real del envío y no una combinación aproximada.
+        data._hash = String(data._submitId);
+        if (!data._fechaVisitaISO) data._fechaVisitaISO = new Date().toISOString();
+        if (!data._savedAt) data._savedAt = new Date().toISOString();
 
-        var transaction = db.transaction(['pendientes'], 'readwrite');
-        var store = transaction.objectStore('pendientes');
+        const transaction = db.transaction(['pendientes'], 'readwrite');
+        const store = transaction.objectStore('pendientes');
+        const checkReq = store.openCursor();
+        let yaExiste = false;
 
-        // Verificar si ya existe un registro con el mismo hash
-        var checkReq = store.openCursor();
-        var yaExiste = false;
         checkReq.onsuccess = function(event) {
-            var cursor = event.target.result;
+            const cursor = event.target.result;
             if (cursor) {
-                if (cursor.value._hash === hash) { yaExiste = true; }
-                cursor.continue();
-            } else {
-                if (yaExiste) {
-                    resolve(); // ya estaba guardado, no duplicar
-                    return;
+                if (String(cursor.value._submitId || cursor.value._hash || '') === String(data._submitId)) {
+                    yaExiste = true;
                 }
-                var addReq = store.add(data);
-                addReq.onsuccess = function() { resolve(); };
-                addReq.onerror   = function() { reject(); };
+                cursor.continue();
+            } else if (!yaExiste) {
+                const addReq = store.add(data);
+                addReq.onerror = () => reject(addReq.error || new Error('No se pudo guardar la visita offline.'));
+                addReq.onsuccess = () => resolve({ duplicate: false });
+            } else {
+                resolve({ duplicate: true });
             }
         };
-        checkReq.onerror = function() { reject(); };
+        checkReq.onerror = () => reject(checkReq.error || new Error('No se pudo verificar la cola offline.'));
+        transaction.onerror = () => reject(transaction.error || new Error('Falló la transacción offline.'));
     });
 }
 
@@ -604,7 +606,7 @@ function cargarPanelHistorial(esReintento = false) {
 }
 function procesarHistorialCargado(datos) { if (datos && Array.isArray(datos)) { historialGlobal = datos; } else if (datos && datos.datos) { historialGlobal = datos.datos; } else { historialGlobal = []; } mostrarBotonHistorial(); }
 function abrirRegistroAnual() { 
-    añoVistaActual = new Date().getFullYear(); 
+    añoVistaActual = anioCronogramaDinamico || new Date().getFullYear(); 
     const modal = document.getElementById('modalRegistro'); 
     modal.style.display = 'flex'; 
     setTimeout(() => { modal.classList.add('mostrar'); }, 10); 
@@ -614,7 +616,7 @@ function abrirRegistroAnual() {
     } 
     renderizarGrillaAnual(); 
 }
-function cambiarAño(direccion) { const añoActualReal = new Date().getFullYear(); const minAño = 2024; let nuevoAño = añoVistaActual + direccion; if (nuevoAño >= minAño && nuevoAño <= añoActualReal) { añoVistaActual = nuevoAño; renderizarGrillaAnual(); } }
+function cambiarAño(direccion) { const añoMaximo = Math.max(new Date().getFullYear(), Number(anioCronogramaDinamico) || 0); const minAño = 2024; let nuevoAño = añoVistaActual + direccion; if (nuevoAño >= minAño && nuevoAño <= añoMaximo) { añoVistaActual = nuevoAño; renderizarGrillaAnual(); } }
 function getTipoCasillero(frecuencia, gymNombre, mesIndex, mesInicio) { 
     if (frecuencia === "Mensual") return "M";
     
@@ -638,7 +640,7 @@ function renderizarGrillaAnual() {
         ' <span style="cursor:pointer; font-size:18px; margin-left:10px; color:#fbbc04;" onclick="forzarRefreshHistorial()" title="Sincronizar con Sheet">🔄</span>'; 
     
     document.getElementById('btn-prev').disabled = (añoVistaActual <= 2024); 
-    document.getElementById('btn-next').disabled = (añoVistaActual >= new Date().getFullYear()); 
+    document.getElementById('btn-next').disabled = (añoVistaActual >= Math.max(new Date().getFullYear(), Number(anioCronogramaDinamico) || 0)); 
 
     const mesesAbrev = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]; 
     const sufijoAño = String(añoVistaActual).slice(-2); 
@@ -658,7 +660,7 @@ function renderizarGrillaAnual() {
     } else {
         html += `<div style="background:#fff3e0; color:#e65100; padding:8px 12px; border-radius:6px; 
             font-size:12px; font-weight:bold; margin-bottom:10px; border:1px solid #ffcc80;">
-            ⚠️ Usando cronograma interno. Creá las hojas "Zona 1".."Zona 5" en el Sheet y tocá 🔄.
+            ⚠️ Usando cronograma interno. Revisá los nombres de las cinco pestañas (deben terminar en Zona 1 a Zona 5) y tocá 🔄.
         </div>`;
     }
     
@@ -713,10 +715,12 @@ function renderizarGrillaAnual() {
                         .join(", "); 
                     html += `<td class="cell-visit" title="Visita el día ${dias}">${dias}</td>`; 
                 } else { 
-                    const tipo = getTipoCasillero(cliente.freq, cliente.nombre, m, cliente.mesInicio); 
-                    if (tipo === "BLACK") html += `<td class="cell-black"></td>`; 
-                    else if (tipo === "B") html += `<td class="cell-b">B</td>`; 
-                    else if (tipo === "T") html += `<td class="cell-t">T</td>`; 
+                    const planMes = Array.isArray(cliente.meses) ? cliente.meses[m] : null;
+                    const tipo = planMes ? planMes.tipo : getTipoCasillero(cliente.freq, cliente.nombre, m, cliente.mesInicio);
+                    if (tipo === "BLACK") html += `<td class="cell-black"></td>`;
+                    else if (tipo === "B") html += `<td class="cell-b">B</td>`;
+                    else if (tipo === "T") html += `<td class="cell-t">T</td>`;
+                    else if (tipo === "M") html += `<td>M</td>`;
                     else html += `<td></td>`; 
                 } 
             } 
@@ -866,12 +870,12 @@ async function enviarFormulario() {
         lat: ubicacion.lat, 
         lng: ubicacion.lng, 
         archivos: archivosProcesados,
-        // ID único para este intento de envío — el backend lo usa para detectar duplicados.
-        // Si el mismo formulario llega dos veces (timeout + reenvío offline), el backend
-        // devuelve el resultado original sin insertar una segunda fila.
+        // Identidad estable del registro: se conserva al guardar offline y al reintentar.
         _submitId: (typeof crypto !== 'undefined' && crypto.randomUUID)
             ? crypto.randomUUID()
-            : Date.now().toString(36) + Math.random().toString(36).slice(2)
+            : Date.now().toString(36) + Math.random().toString(36).slice(2),
+        // Momento de la visita en el dispositivo, no el momento posterior de sincronización.
+        _fechaVisitaISO: new Date().toISOString()
     };
     
     const guardarLocal = async () => { 
@@ -1138,6 +1142,7 @@ function forzarRefreshHistorial() {
         // Actualizar cronograma dinámico
         if (resultadoAnual && resultadoAnual.zonas && resultadoAnual.zonas.length > 0) {
             cronogramaZonasDinamico = resultadoAnual.zonas;
+            anioCronogramaDinamico = Number(resultadoAnual.anio) || new Date().getFullYear();
         }
         
         renderizarGrillaAnual();
@@ -1146,230 +1151,133 @@ function forzarRefreshHistorial() {
     });
 }
 // =========================================================
-// BURBUJA DE ÚLTIMOS 10 REGISTROS DEL TÉCNICO
+// HISTORIAL DEL TÉCNICO — una sola implementación
+// Consulta únicamente sus últimas 10 visitas en la hoja maestra.
 // =========================================================
-async function cargarUltimasVisitasTecnico(tecnico) {
+function escaparHTMLTecnico(valor) {
+    return String(valor == null ? '' : valor).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+}
+
+function urlSeguraTecnico(valor) {
+    const raw = String(valor || '').trim();
     try {
-        const result = await llamarAPI({
-            accion: 'obtenerUltimasCargasTecnico',
-            payload: { tecnico: tecnico }
-        });
-        
-        const content = document.getElementById('burbuja-tecnico-content');
-        if(!content) return;
-
-        if (result && result.length > 0) {
-            let html = '<div style="display: flex; flex-direction: column; gap: 12px; margin-top: 15px;">';
-            result.forEach(item => {
-                
-                // LÓGICA DE VISTA PREVIA IDÉNTICA A "INFORMES"
-                let fotosHtml = '';
-                if (item.fotosLinks && item.fotosLinks.length > 0) {
-                    const primeraFoto = item.fotosLinks[0];
-                    
-                    // Convertir link de Drive a modo Vista Previa
-                    let previewUrl = primeraFoto;
-                    if(previewUrl.includes('/view')) {
-                        previewUrl = previewUrl.replace(/\/view.*/, '/preview');
-                    } else if (previewUrl.includes('open?id=')) {
-                        previewUrl = previewUrl.replace('open?id=', 'file/d/') + '/preview';
-                    }
-
-                    // Si no hay link de carpeta específico, mandamos al link de la primera foto
-                    const urlCarpeta = item.carpeta || primeraFoto;
-
-                    fotosHtml = `
-                    <details style="margin-top: 12px; cursor: pointer; outline: none;">
-                        <summary style="color: #7fa0b8; font-size: 0.85rem; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 6px; user-select: none;">
-                            <span style="color: #3b82f6; font-size: 0.7rem;">▶</span> 📷 Vista previa del remito — clic para ver
-                        </summary>
-                        
-                        <div style="margin-top: 10px; background: #181c1f; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,0.08);">
-                            <!-- Visor Iframe -->
-                            <div style="width: 100%; height: 280px; background: #20262b; display: flex; justify-content: center; align-items: center;">
-                                <iframe src="${previewUrl}" width="100%" height="100%" style="border: none;"></iframe>
-                            </div>
-                            
-                            <!-- Botones inferiores -->
-                            <div style="display: flex; gap: 10px; padding: 12px; background: #20262b; border-top: 1px solid rgba(255,255,255,0.05);">
-                                <a href="${primeraFoto}" target="_blank" style="flex: 1; text-align: center; background: rgba(255,255,255,0.03); color: #7fa0b8; padding: 10px; border-radius: 8px; text-decoration: none; font-size: 0.8rem; font-weight: 600; border: 1px solid rgba(255,255,255,0.1); transition: all 0.2s;">
-                                    🖼️ Ver foto completa
-                                </a>
-                                <a href="${urlCarpeta}" target="_blank" style="flex: 1; text-align: center; background: rgba(255,255,255,0.03); color: #7fa0b8; padding: 10px; border-radius: 8px; text-decoration: none; font-size: 0.8rem; font-weight: 600; border: 1px solid rgba(255,255,255,0.1); transition: all 0.2s;">
-                                    📁 Ver todas las fotos
-                                </a>
-                            </div>
-                        </div>
-                    </details>`;
-                } else {
-                    fotosHtml = `<div style="color: #65706e; font-size: 0.75rem; margin-top: 10px; font-weight: 600;">🚫 Sin imágenes adjuntas</div>`;
-                }
-
-                html += `
-                    <div style="background: #20262b; padding: 14px; border-radius: 10px; border-left: 4px solid #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.15);">
-                        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-                            <span style="color: #ffffff; font-weight: bold; font-size: 0.95rem; line-height: 1.2;">${item.gym}</span>
-                            <span style="background: rgba(127, 160, 184, 0.1); color: #7fa0b8; padding: 3px 6px; border-radius: 6px; font-size: 0.7rem; white-space: nowrap; margin-left: 10px; font-family: monospace;">${item.fecha ? item.fecha.split(' ')[0] : ''}</span>
-                        </div>
-                        <div style="color: #dde2e0; font-size: 0.85rem; line-height: 1.4; opacity: 0.9;"><strong>Motivo:</strong> ${item.motivo}</div>
-                        ${fotosHtml}
-                    </div>
-                `;
-            });
-            html += '</div>';
-            
-            // Un poco de CSS oculto para borrar la flechita fea por defecto del details en algunos celulares
-            html += `<style>details > summary::-webkit-details-marker { display: none; }</style>`;
-            
-            content.innerHTML = html;
-        } else {
-            content.innerHTML = `<div style="color: #7fa0b8; font-size: 0.9rem; text-align: center; margin-top: 25px; padding-bottom: 10px;">Todavía no tenés cargas registradas.</div>`;
-        }
-    } catch (e) {
-        document.getElementById('burbuja-tecnico-content').innerHTML = `<div style="color: #dd4c1c; font-size: 0.85rem; text-align: center; margin-top: 20px;">Error al conectar con la base de datos.</div>`;
-    }
+        const u = new URL(raw);
+        return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+    } catch (_) { return ''; }
 }
-
-// Función para abrir y cerrar la burbuja
-window.toggleBurbujaTecnico = function() {
-    const content = document.getElementById('burbuja-tecnico-content');
-    const icon = document.getElementById('burbuja-tecnico-icon');
-    if (content.style.display === 'none') {
-        content.style.display = 'block';
-        icon.style.transform = 'rotate(180deg)';
-    } else {
-        content.style.display = 'none';
-        icon.style.transform = 'rotate(0deg)';
-    }
-}
-
-// Disparadores Automáticos
-document.addEventListener("DOMContentLoaded", () => {
-    // Actualizar cuando el técnico cambie de nombre manualmente
-    const inputTecnico = document.getElementById('tecnico');
-    if(inputTecnico) {
-        inputTecnico.addEventListener('blur', cargarUltimasVisitasTecnico);
-    }
-    
-    // Ejecutar solo si ya tiene el nombre guardado previamente (después de 1 seg para asegurar que cargó la app)
-    setTimeout(() => {
-        if (inputTecnico && inputTecnico.value.trim() !== "") {
-            cargarUltimasVisitasTecnico();
-        }
-    }, 1500);
-});
-// =========================================================
-// BURBUJA DE ÚLTIMAS 10 CARGAS DEL TÉCNICO (SISTEMA ROBUSTO)
-// =========================================================
-
-// =========================================================
-// BURBUJA DE ÚLTIMAS 10 CARGAS DEL TÉCNICO (PREMIUM UX)
-// =========================================================
 
 function verificarEInyectarBurbuja() {
-    const techName = localStorage.getItem("tecnico");
-    if (!techName) return; 
-    
-    if (document.getElementById('burbuja-historial-tecnico')) return;
+    const techName = String(localStorage.getItem('tecnico') || '').trim();
+    if (!techName || document.getElementById('burbuja-historial-tecnico')) return;
 
-    const elementosDiv = document.querySelectorAll('div');
-    let tarjetaTecnico = null;
-    
-    for (let el of elementosDiv) {
-        if (el.innerText && el.innerText.includes('Técnico registrado') && el.innerText.includes(techName)) {
-            tarjetaTecnico = el.closest('.card') || el.closest('fieldset') || el.closest('div[style*="border"]');
-            if (tarjetaTecnico) break;
-        }
-    }
-    
+    const tarjetaTecnico = document.getElementById('card-tecnico');
     if (!tarjetaTecnico) return;
 
-    let burbuja = document.createElement('div');
+    const burbuja = document.createElement('section');
     burbuja.id = 'burbuja-historial-tecnico';
-    burbuja.style.cssText = 'margin-top: 15px; margin-bottom: 25px; background: #181c1f; border: 1px solid #3d5a73; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.3);';
-    tarjetaTecnico.after(burbuja);
-
+    burbuja.style.cssText = 'margin:15px 0 25px;background:var(--card-bg,#20262b);border:1px solid var(--border-color,#3d5a73);border-radius:12px;overflow:hidden;';
     burbuja.innerHTML = `
-        <div onclick="toggleBurbujaTecnico()" style="padding: 16px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; background: linear-gradient(180deg, #20262b, #181c1f); border-bottom: 1px solid rgba(255,255,255,0.05);">
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <span style="font-size: 1.3rem;">📋</span>
-                <span style="color: #eef1ef; font-weight: 600; font-size: 0.95rem;">Tus últimos 10 registros</span>
-            </div>
-            <span id="burbuja-tecnico-icon" style="color: #ff6a39; transition: transform 0.3s; font-size: 1rem; font-weight: bold;">▼</span>
-        </div>
-        <div id="burbuja-tecnico-content" style="display: none; padding: 0 16px 16px; max-height: 400px; overflow-y: auto; background: #181c1f;">
-            <div class="text-center py-4"><span style="color: #7fa0b8; font-weight: 600; font-size: 0.9rem;">Consultando historial en la base... ⏳</span></div>
-        </div>
-    `;
-    
+      <button type="button" id="btn-toggle-historial-tecnico" aria-expanded="false"
+        style="width:100%;padding:15px;display:flex;justify-content:space-between;align-items:center;cursor:pointer;background:transparent;border:0;color:inherit;text-align:left;">
+        <span style="font-weight:700">📋 Tus últimas 10 visitas</span><span id="burbuja-tecnico-icon">▼</span>
+      </button>
+      <div id="burbuja-tecnico-content" style="display:none;padding:0 14px 14px;max-height:420px;overflow-y:auto">
+        <p style="text-align:center;opacity:.75">Consultando historial…</p>
+      </div>`;
+    tarjetaTecnico.insertAdjacentElement('afterend', burbuja);
+    document.getElementById('btn-toggle-historial-tecnico').addEventListener('click', toggleBurbujaTecnico);
     cargarUltimasVisitasTecnico(techName);
 }
 
 async function cargarUltimasVisitasTecnico(tecnico) {
+    const content = document.getElementById('burbuja-tecnico-content');
+    if (!content) return;
     try {
         const result = await llamarAPI({
             accion: 'obtenerUltimasCargasTecnico',
-            payload: { tecnico: tecnico }
+            payload: { tecnico: String(tecnico || '').trim() }
         });
-        
-        const content = document.getElementById('burbuja-tecnico-content');
-        if(!content) return;
-
-        if (result && result.length > 0) {
-            let html = '<div style="display: flex; flex-direction: column; gap: 12px; margin-top: 15px;">';
-            result.forEach(item => {
-                
-                // Generar los botones para ver imágenes
-                let fotosHtml = '';
-                if (item.fotosLinks && item.fotosLinks.length > 0) {
-                    fotosHtml = `<div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;">`;
-                    item.fotosLinks.forEach((link, idx) => {
-                        fotosHtml += `
-                        <a href="${link}" target="_blank" style="display: inline-flex; align-items: center; gap: 6px; background: rgba(47, 125, 85, 0.15); color: #4ade80; padding: 6px 12px; border-radius: 8px; font-size: 0.75rem; text-decoration: none; font-weight: 700; border: 1px solid rgba(47, 125, 85, 0.4); transition: all 0.2s;">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                            Ver Foto ${idx + 1}
-                        </a>`;
-                    });
-                    fotosHtml += `</div>`;
-                } else {
-                    fotosHtml = `
-                    <div style="color: #65706e; font-size: 0.75rem; margin-top: 10px; font-weight: 600; display: flex; align-items: center; gap: 4px;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34m-7.72-2.06a4 4 0 1 1-5.56-5.56"></path></svg>
-                        Sin imágenes adjuntas
-                    </div>`;
-                }
-
-                html += `
-                    <div style="background: #20262b; padding: 14px; border-radius: 10px; border-left: 4px solid #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.15);">
-                        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
-                            <span style="color: #ffffff; font-weight: bold; font-size: 0.95rem; line-height: 1.2;">${item.gym}</span>
-                            <span style="background: rgba(127, 160, 184, 0.1); color: #7fa0b8; padding: 3px 6px; border-radius: 6px; font-size: 0.7rem; white-space: nowrap; margin-left: 10px; font-family: monospace;">${item.fecha.split(' ')[0]}</span>
-                        </div>
-                        <div style="color: #dde2e0; font-size: 0.85rem; line-height: 1.4; opacity: 0.9;"><strong>Motivo:</strong> ${item.motivo}</div>
-                        ${fotosHtml}
-                    </div>
-                `;
-            });
-            html += '</div>';
-            content.innerHTML = html;
-        } else {
-            content.innerHTML = `<div style="color: #7fa0b8; font-size: 0.9rem; text-align: center; margin-top: 25px; padding-bottom: 10px;">Todavía no tenés cargas registradas.</div>`;
+        if (!Array.isArray(result) || result.length === 0) {
+            content.textContent = 'Todavía no tenés visitas registradas.';
+            return;
         }
+
+        content.replaceChildren();
+        result.forEach(item => {
+            const card = document.createElement('article');
+            card.style.cssText = 'margin-top:12px;padding:13px;border-radius:10px;border-left:4px solid #3b82f6;background:rgba(127,160,184,.09)';
+
+            const heading = document.createElement('div');
+            heading.style.cssText = 'display:flex;justify-content:space-between;gap:10px;margin-bottom:8px;';
+            const gym = document.createElement('strong');
+            gym.textContent = item.gym || 'Gimnasio sin nombre';
+            const fecha = document.createElement('span');
+            fecha.style.cssText = 'font-size:.75rem;white-space:nowrap;opacity:.75';
+            fecha.textContent = item.fecha || '';
+            heading.append(gym, fecha);
+
+            const motivo = document.createElement('p');
+            motivo.style.cssText = 'margin:0;font-size:.9rem;line-height:1.45';
+            motivo.textContent = 'Motivo: ' + (item.motivo || 'Sin motivo informado');
+            card.append(heading, motivo);
+
+            const foto = urlSeguraTecnico(item.foto);
+            const carpeta = urlSeguraTecnico(item.linkCarpeta);
+            if (foto || carpeta) {
+                const links = document.createElement('div');
+                links.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap;margin-top:10px';
+                [[foto, '📷 Ver remito'], [carpeta, '📁 Ver carpeta']].forEach(([url, label]) => {
+                    if (!url) return;
+                    const a = document.createElement('a');
+                    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+                    a.textContent = label;
+                    a.style.cssText = 'font-size:.8rem;font-weight:700;color:var(--primary,#60a5fa)';
+                    links.appendChild(a);
+                });
+                card.appendChild(links);
+            } else {
+                const noFoto = document.createElement('small');
+                noFoto.style.cssText = 'display:block;margin-top:9px;opacity:.65';
+                noFoto.textContent = 'Sin imágenes adjuntas';
+                card.appendChild(noFoto);
+            }
+            content.appendChild(card);
+        });
     } catch (e) {
-        document.getElementById('burbuja-tecnico-content').innerHTML = `<div style="color: #dd4c1c; font-size: 0.85rem; text-align: center; margin-top: 20px;">Error al conectar con la base de datos.</div>`;
+        content.textContent = 'No se pudo cargar el historial. Revisá la conexión e intentá nuevamente.';
     }
 }
 
-window.toggleBurbujaTecnico = function() {
+function toggleBurbujaTecnico() {
     const content = document.getElementById('burbuja-tecnico-content');
+    const button = document.getElementById('btn-toggle-historial-tecnico');
     const icon = document.getElementById('burbuja-tecnico-icon');
-    if (content.style.display === 'none') {
-        content.style.display = 'block';
-        icon.style.transform = 'rotate(180deg)';
-    } else {
-        content.style.display = 'none';
-        icon.style.transform = 'rotate(0deg)';
-    }
+    if (!content || !button) return;
+    const abrir = content.style.display === 'none';
+    content.style.display = abrir ? 'block' : 'none';
+    button.setAttribute('aria-expanded', String(abrir));
+    if (icon) icon.textContent = abrir ? '▲' : '▼';
 }
 
-setInterval(verificarEInyectarBurbuja, 2000);
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', verificarEInyectarBurbuja);
+} else {
+    verificarEInyectarBurbuja();
+}
+
+
+// FASE 6 — Utilidad de prueba de compatibilidad (solo lectura).
+// Ejecutar desde la consola del navegador en la copia de prueba:
+// await diagnosticarCompatibilidadZonasWeb()
+async function diagnosticarCompatibilidadZonasWeb() {
+    const resultado = await llamarAPI({ accion: "diagnosticarCompatibilidadZonas" });
+    console.table((resultado.zonas || []).map(z => ({
+        zona: z.nombre, existe: z.existe, anio: z.anio, gimnasios: z.filasConGimnasio,
+        B: z.celdas?.B, T: z.celdas?.T, mensuales: z.celdas?.mensuales, negras: z.celdas?.negras,
+        dias: z.celdas?.dias, invalidas: z.celdas?.invalidas
+    })));
+    console.log("Diagnóstico completo:", resultado);
+    return resultado;
+}

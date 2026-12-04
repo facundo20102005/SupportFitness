@@ -91,9 +91,16 @@ const NavBar = (() => {
     }
 
     function _toggleDarkMode(callbackExtra) {
+        // Activar una transición breve y coordinada para evitar destellos/contraste ilegible.
+        document.documentElement.classList.add('theme-switching');
+        document.body.classList.add('theme-switching');
         const activo = document.documentElement.classList.toggle('dark-mode');
         // Mantener sincronía con body para compatibilidad con CSS existente
         document.body.classList.toggle('dark-mode', activo);
+        window.setTimeout(() => {
+            document.documentElement.classList.remove('theme-switching');
+            document.body.classList.remove('theme-switching');
+        }, 220);
         localStorage.setItem('darkMode', activo ? 'yes' : 'no');
         // Actualizar ícono en todos los botones de dark mode de la página
         ['btn-dark-mobile', 'btn-dark-mode'].forEach(id => {

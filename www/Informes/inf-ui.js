@@ -1,10 +1,10 @@
 // ── inf-ui.js — Interfaz, modales, notificaciones, modo app ────
 
-async function obtenerDolar() {
+async function obtenerDolar(forzarActualizacion = false) {
     // 1. Mostrar caché si es válida (< 1 hora)
     try {
         const cached = JSON.parse(localStorage.getItem('dolar_oficial_cache') || 'null');
-        if (cached && cached.valor > 500 && (Date.now() - (cached.ts || 0)) < 3_600_000) {
+        if (!forzarActualizacion && cached && cached.valor > 500 && (Date.now() - (cached.ts || 0)) < 3_600_000) {
             valorDolarOficial = cached.valor;
             _actualizarLabelDolar('caché');
             return;
@@ -129,6 +129,20 @@ function toggleBurbujaPrecios() {
     }
 }
 
+function actualizarListaPreciosUI() {
+    const btn=document.getElementById('btn-actualizar-precios');
+    if(btn){btn.disabled=true;btn.textContent='Actualizando…';}
+    Promise.allSettled([
+      typeof obtenerDolar==='function' ? obtenerDolar(true) : Promise.resolve(),
+      typeof cargarCatalogoPreciosSheet==='function' ? cargarCatalogoPreciosSheet() : Promise.resolve()
+    ]).finally(()=>{
+        renderizarBurbujaPrecios();
+        if(btn){btn.disabled=false;btn.textContent='↻ Actualizar lista';}
+        if(typeof mostrarMensaje==='function') mostrarMensaje('Lista actualizada desde stock y cotización renovada.','exito');
+      });
+}
+window.actualizarListaPreciosUI=actualizarListaPreciosUI;
+
 function renderizarBurbujaPrecios() {
     const contenedor   = document.getElementById('burbuja-precios-contenido');
     const labelDolar   = document.getElementById('burbuja-dolar-label');
@@ -231,6 +245,22 @@ function renderizarBurbujaPrecios() {
     }
  
     html += `</div>`; // cierre _precio-lista-completa
+
+    if (modoApp === 'presupuestos') {
+        html += `<details style="padding:12px;border-top:1px solid var(--inf-border);background:var(--inf-card);">
+          <summary style="cursor:pointer;font-weight:800;font-size:12px;">➕ Agregar o modificar precio</summary>
+          <div style="padding-top:10px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;">
+            <input id="sf-cat-categoria" placeholder="Categoría" style="min-width:0;padding:8px;border-radius:7px;border:1px solid var(--inf-border);background:var(--inf-surface);color:var(--inf-text);">
+            <input id="sf-cat-nombre" placeholder="Nombre del producto / servicio" style="min-width:0;padding:8px;border-radius:7px;border:1px solid var(--inf-border);background:var(--inf-surface);color:var(--inf-text);">
+            <input id="sf-cat-precio" type="number" min="0" step="0.01" placeholder="Precio" style="min-width:0;padding:8px;border-radius:7px;border:1px solid var(--inf-border);background:var(--inf-surface);color:var(--inf-text);">
+            <select id="sf-cat-moneda" style="padding:8px;border-radius:7px;border:1px solid var(--inf-border);background:var(--inf-surface);color:var(--inf-text);"><option value="ARS">Pesos (ARS)</option><option value="USD">Dólares (USD)</option></select>
+          </div>
+          <button onclick="guardarPrecioCatalogoUI()" style="margin-top:8px;width:100%;padding:9px;border:0;border-radius:7px;background:#1674df;color:white;font-weight:800;cursor:pointer;">Guardar en Google Sheets</button>
+          <div style="font-size:10px;color:var(--inf-muted);margin-top:5px;">Si el nombre ya existe, actualiza su categoría, precio y moneda. Si es nuevo, lo agrega.</div>
+          </div>
+        </details>`;
+    }
  
     if (modoApp === 'presupuestos') {
         html += `<div style="padding:8px 14px; font-size:11px; color:var(--inf-muted); text-align:center; font-style:italic; border-top:1px solid var(--inf-border);">
@@ -245,6 +275,28 @@ function renderizarBurbujaPrecios() {
     setTimeout(() => document.getElementById(searchId)?.focus(), 80);
 }
  
+
+async function guardarPrecioCatalogoUI() {
+    const categoria = document.getElementById('sf-cat-categoria')?.value.trim() || 'Otros';
+    const nombre = document.getElementById('sf-cat-nombre')?.value.trim() || '';
+    const precio = Number(document.getElementById('sf-cat-precio')?.value);
+    const moneda = document.getElementById('sf-cat-moneda')?.value || 'ARS';
+    if (!nombre || !Number.isFinite(precio) || precio < 0) {
+        if (typeof mostrarMensaje === 'function') mostrarMensaje('Completá nombre y precio válido.', 'error');
+        return;
+    }
+    try {
+        await llamarAPI({ accion: 'guardarPrecioCatalogo', payload: { categoria, nombre, precio, moneda } });
+        await cargarCatalogoPreciosSheet();
+        renderizarBurbujaPrecios();
+        if (typeof mostrarMensaje === 'function') mostrarMensaje('Precio guardado en la pestaña stock.', 'exito');
+    } catch (e) {
+        if (typeof mostrarMensaje === 'function') mostrarMensaje('No se pudo guardar el precio: ' + e.message, 'error');
+        else console.error(e);
+    }
+}
+window.guardarPrecioCatalogoUI = guardarPrecioCatalogoUI;
+
 // ── Filtrado en tiempo real ───────────────────────────────────
 function _filtrarListaPrecios(texto) {
     const q = texto.toLowerCase().trim();
@@ -283,25 +335,56 @@ function _agregarItemDesdeListaPrecios(nombre, precio) {
 
 let cacheHistorial = [];
 let fechaSeleccionadaOriginal = "";
+let fechaSeleccionadaKey = "";
+let remitoSeleccionadoPresupuesto = "";
+let _visitaItemGeneradoId = "";
+
+async function cargarCatalogoPreciosSheet() {
+    const catalogo = await llamarAPI({ accion: "obtenerCatalogoPresupuestos" });
+    if (!Array.isArray(catalogo)) throw new Error("El servidor no devolvió un catálogo válido.");
+    const plano = {}, categorias = {};
+    catalogo.forEach(p => {
+        if (!p || !p.nombre) return;
+        const item = { precio: Number(p.precio) || 0, moneda: p.moneda === "USD" ? "USD" : "ARS" };
+        plano[p.nombre] = item;
+        const cat = p.categoria || "Otros";
+        if (!categorias[cat]) categorias[cat] = {};
+        categorias[cat][p.nombre] = item;
+    });
+    PRECIOS_PRESUPUESTOS = plano;
+    PRECIOS_POR_CATEGORIA = categorias;
+    return catalogo;
+}
 
 async function cargarDatosBase() {
-    try {
-        cacheHistorial = await llamarAPI({ accion: "obtenerRegistroHistorico" });
-        let setOfertas = new Set();
-        let setPresup = new Set();
-        
-        cacheHistorial.forEach(visita => {
-            let gymUpper = visita.gym.toUpperCase();
-            setOfertas.add(gymUpper);
-            let motivo = String(visita.motivos || visita.motivo || "").toLowerCase();
-            if (motivo.includes("reparación") || motivo.includes("revision") || motivo.includes("rep")) {
-                setPresup.add(gymUpper);
-            }
-        });
+    try { cacheHistorial = await llamarAPI({ accion: "obtenerRegistroHistorico", payload: { forzar: true } }); }
+    catch (e) { console.error("No se pudo cargar historial de visitas", e); cacheHistorial = []; }
+    const gymsOfertas = new Map();
+    (cacheHistorial || []).forEach(v => {
+        const n = String(v.gym || "").trim();
+        const k = n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (k && !gymsOfertas.has(k)) gymsOfertas.set(k, n);
+    });
+    globalGymsOfertas = Array.from(gymsOfertas.values());
 
-        globalGymsOfertas = Array.from(setOfertas);
-        globalGymsPresupuestos = Array.from(setPresup);
-    } catch (e) { console.error("Modo offline"); }
+    // Clientes desde Base Abonos + No Abonados: el Sheet es la única fuente de verdad.
+    try {
+        const clientes = await llamarAPI({ accion: "obtenerClientesPresupuesto" });
+        if (Array.isArray(clientes)) {
+            window._clientesPresupuestoCache = clientes.slice();
+            const unicos = new Map();
+            clientes.forEach(c => {
+                const nombre = String(c.nombre || "").trim();
+                const key = nombre.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                if (nombre && key && !unicos.has(key)) unicos.set(key, nombre);
+            });
+            globalGymsPresupuestos = Array.from(unicos.values());
+        }
+    } catch (e) { console.error("No se pudo cargar clientes desde Sheets", e); }
+
+    // El backend detecta el catálogo en stock!A:E o stock!G:K según sus encabezados.
+    try { await cargarCatalogoPreciosSheet(); }
+    catch (e) { console.error("No se pudo cargar catálogo desde stock", e); }
 }
 
 // 🔥 NUEVAS FUNCIONES PARA BURBUJAS Y DESGLOSE 🔥
@@ -312,16 +395,38 @@ function mostrarBurbujasFecha(gymNombre) {
     if (contenedor) contenedor.innerHTML = "";
     if (detalleDiv) detalleDiv.style.display = "none";
     
+    // Al cambiar de gimnasio, retirar únicamente el ítem automático de la visita anterior.
+    if (_visitaItemGeneradoId) {
+        const anterior = document.getElementById(_visitaItemGeneradoId);
+        if (anterior && anterior.dataset.visitaKey) anterior.remove();
+    }
     fechaSeleccionadaOriginal = "";
+    fechaSeleccionadaKey = "";
+    remitoSeleccionadoPresupuesto = "";
+    _visitaItemGeneradoId = "";
+    window._visitaSeleccionadaPresupuesto = null;
+    window._visitaItemGeneradoKey = "";
 
     if (modoApp !== 'presupuestos' || !gymNombre) return;
 
-    const visitas = cacheHistorial.filter(v => v.gym.toUpperCase() === gymNombre.toUpperCase());
+    const normalizarGymLocal = x => String(x||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"").trim();
+    const claveGym = normalizarGymLocal(gymNombre);
+    let visitas = cacheHistorial.filter(v => normalizarGymLocal(v.gym) === claveGym);
+    // Respaldo para diferencias de abreviaturas o sufijos legales entre las hojas.
+    if (!visitas.length && claveGym.length >= 10) {
+        visitas = cacheHistorial.filter(v => {
+            const k = normalizarGymLocal(v.gym);
+            return k.length >= 10 && (k.includes(claveGym) || claveGym.includes(k));
+        });
+    }
 
     visitas.forEach(v => {
         const span = document.createElement('span');
         span.style.cssText = "background:#e8f0fe; color:#1a73e8; padding:6px 12px; border-radius:20px; cursor:pointer; font-size:12px; font-weight:bold; border:1px solid #1a73e8; transition: 0.2s;";
-        span.innerText = v.fechaStr;
+        span.innerText = v.fechaHoraStr || v.fechaStr;
+        if (String(v.facturado || "").toLowerCase().match(/^(si|sí|facturado|true)$/)) {
+            span.title = "Esta visita figura como facturada en Respuestas de formulario 4";
+        }
         
         // Al hacer clic, le pasamos la visita y el propio elemento burbuja (this)
         span.onclick = function() { seleccionarVisitaParaPresupuesto(v, this); };
@@ -331,49 +436,59 @@ function mostrarBurbujasFecha(gymNombre) {
 }
 
 function seleccionarVisitaParaPresupuesto(visita, spanElement) {
-    fechaSeleccionadaOriginal = visita.fechaStr;
-
-    // 1. Despintar todas las burbujas y pintar solo la seleccionada
-    const burbujas = document.getElementById('contenedor-burbujas-fecha').children;
-    for(let b of burbujas) {
-        b.style.background = '#e8f0fe';
-        b.style.color = '#1a73e8';
-    }
-    if(spanElement) {
-        spanElement.style.background = '#1a73e8';
-        spanElement.style.color = 'white';
-    }
-
-    // 2. Mostrar el detalle incrustado en la página (Chau alert!)
+    fechaSeleccionadaOriginal = visita.fechaStr || "";
+    fechaSeleccionadaKey = visita.fechaKey || "";
+    remitoSeleccionadoPresupuesto = visita.remito || "";
+    window._visitaSeleccionadaPresupuesto = visita;
+    const cont = document.getElementById('contenedor-burbujas-fecha');
+    if (cont) Array.from(cont.children).forEach(b => b.classList.remove('activa'));
+    if (spanElement) spanElement.classList.add('activa');
+    const esc = v => String(v == null ? "" : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const detalleDiv = document.getElementById('detalle-motivo-burbuja');
+    const motivo = String(visita.motivo || "").trim();
+    const foto = visita.fotoUrl ? `<a href="${esc(visita.fotoUrl)}" target="_blank" rel="noopener">📷 Ver remito / foto cargada</a>` : (visita.fotoTexto ? `<span>📎 ${esc(visita.fotoTexto)}</span>` : `<span>Sin foto de remito adjunta</span>`);
+    const carpeta = visita.carpetaUrl && /^https?:\/\//i.test(visita.carpetaUrl) ? ` · <a href="${esc(visita.carpetaUrl)}" target="_blank" rel="noopener">Abrir carpeta Drive</a>` : "";
     if (detalleDiv) {
-        // Cortamos el motivo por comas o signos de suma
-        const lineas = visita.motivo.split(/[,+]+/).map(t => t.trim()).filter(t => t !== "");
-        
         detalleDiv.innerHTML = `
-            <div style="display:flex; justify-content:space-between; align-items:start; margin-bottom:5px;">
-                <b style="color:#1a73e8; font-size:14px;">📅 Detalle del ${visita.fechaStr}</b>
-                <span style="cursor:pointer; color:#d93025; font-weight:bold; font-size:16px;" onclick="document.getElementById('detalle-motivo-burbuja').style.display='none'">✖</span>
-            </div>
-            <b style="color:#5f6368; font-size:12px;">🔧 Motivos registrados por el técnico:</b><br>
-            <div style="margin-top:5px; padding-left:5px; color:#333; line-height:1.6;">• ` + lineas.join('<br>• ') + `</div>
-        `;
-        detalleDiv.style.display = "block";
+          <div style="display:flex;justify-content:space-between;align-items:start;gap:12px;margin-bottom:8px;">
+            <b style="color:#1a73e8;font-size:14px;">📅 Visita ${esc(visita.fechaHoraStr || visita.fechaStr)}</b>
+            <button type="button" onclick="limpiarVisitaSeleccionadaPresupuesto()" style="border:0;background:transparent;color:#d93025;font-weight:800;cursor:pointer;">Quitar selección ×</button>
+          </div>
+          <div style="font-size:12px;color:var(--inf-text,#475569);line-height:1.7;">
+            <b>Técnico:</b> ${esc(visita.tecnico || "No informado")} · <b>Remito:</b> ${esc(visita.remito || "No informado")}<br>
+            <b>Descripción:</b><div style="margin:5px 0 8px;white-space:pre-wrap;">${esc(motivo || "Sin descripción cargada")}</div>
+            ${foto}${carpeta}
+          </div>`;
+        detalleDiv.style.cssText = "display:block;margin-top:12px;background:var(--inf-card,#fff);color:var(--inf-text,#1f2937);padding:14px;border-radius:10px;border:1px solid #1a73e8;border-left:5px solid #1a73e8;line-height:1.5;";
     }
-        // ... dentro de seleccionarVisitaParaPresupuesto ...
-    detalleDiv.style.cssText = `
-        display: block;
-        margin-top: 15px;
-        background: #ffffff;
-        padding: 15px;
-        border-radius: 10px;
-        border: 1px solid #1a73e8;
-        border-left: 6px solid #1a73e8;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-        font-size: 14px;
-    `;
+    if (motivo && window._visitaItemGeneradoKey !== fechaSeleccionadaKey && typeof agregarItem === 'function') {
+        agregarItem("Reparación", motivo, 1, 0);
+        const items = document.querySelectorAll('.maquina-item'), ultimo = items[items.length - 1];
+        if (ultimo) {
+            _visitaItemGeneradoId = ultimo.id;
+            ultimo.dataset.visitaKey = fechaSeleccionadaKey;
+            ultimo.style.outline = "2px solid #1a73e8";
+            setTimeout(() => { ultimo.style.outline = ""; }, 1300);
+        }
+        window._visitaItemGeneradoKey = fechaSeleccionadaKey;
+        if (typeof calcularTotal === 'function') calcularTotal();
+    }
 }
-
+function limpiarVisitaSeleccionadaPresupuesto() {
+    if (_visitaItemGeneradoId) {
+        const item = document.getElementById(_visitaItemGeneradoId);
+        if (item && item.dataset.visitaKey === fechaSeleccionadaKey) item.remove();
+    }
+    _visitaItemGeneradoId = "";
+    window._visitaItemGeneradoKey = "";
+    window._visitaSeleccionadaPresupuesto = null;
+    fechaSeleccionadaOriginal = ""; fechaSeleccionadaKey = ""; remitoSeleccionadoPresupuesto = "";
+    const detalle = document.getElementById('detalle-motivo-burbuja');
+    if (detalle) detalle.style.display = "none";
+    const cont = document.getElementById('contenedor-burbujas-fecha');
+    if (cont) Array.from(cont.children).forEach(b => b.classList.remove('activa'));
+    if (typeof calcularTotal === 'function') calcularTotal();
+}
 // Función para el auto-formateo de la fecha (DD/MM/AAAA)
 function formatearFechaManual(e) {
     let v = e.target.value.replace(/\D/g, ''); // Quitar lo que no sea número
@@ -386,6 +501,7 @@ function formatearFechaManual(e) {
         e.target.value = v;
     }
 }
+
 
 function setModoApp(modo) {
     // 🔥 AGREGA ESTAS 3 LÍNEAS AL PRINCIPIO:
@@ -443,6 +559,12 @@ function setModoApp(modo) {
         btnPrecios.style.color      = modo === 'ofertas' ? '#0f9d58' : '#1a73e8';
     }
 
+    // Pestaña independiente para el historial de presupuestos.
+    const tabHistPres = document.getElementById('tab-historial-presupuestos');
+    if (tabHistPres) tabHistPres.style.display = modo === 'presupuestos' ? 'inline-block' : 'none';
+    const secHistPres = document.getElementById('seccion-historial-presupuestos');
+    if (secHistPres && modo !== 'presupuestos') secHistPres.style.display = 'none';
+
     // ARCA solo en presupuestos
     const arcaC = document.getElementById('arca-container');
     if (arcaC) arcaC.style.display = modo === 'presupuestos' ? 'block' : 'none';
@@ -461,29 +583,11 @@ function setModoApp(modo) {
         if (titForm) titForm.innerText = '💰 Nuevo Presupuesto';
     }
 
-    // ── Tab "🔧 Presupuestar" solo en modo presupuestos ─────────────
-    if (modo === 'presupuestos') {
-        // Crear el tab si no existe
-        if (!document.getElementById('tab-reparaciones')) {
-            const tabC = document.getElementById('tab-crear');
-            if (tabC) {
-                const tabRep = document.createElement('button');
-                tabRep.id = 'tab-reparaciones';
-                tabRep.className = 'sub-tab';
-                tabRep.innerHTML = '🔧 Presupuestar';
-                tabRep.onclick = function() { switchTab('reparaciones'); };
-                tabC.parentNode.appendChild(tabRep);
-            }
-        }
-        const tabRep = document.getElementById('tab-reparaciones');
-        if (tabRep) { tabRep.style.display = 'inline-block'; }
-    } else {
-        // Ocultar tab y vista de reparaciones en Ofertas
-        const tabRep = document.getElementById('tab-reparaciones');
-        if (tabRep) tabRep.style.display = 'none';
-        const repRoot = document.getElementById('_rep-root');
-        if (repRoot) repRoot.style.display = 'none';
-    }
+    // La antigua pestaña Presupuestar se elimina: su acceso queda integrado en Crear Nuevo.
+    const tabRep = document.getElementById('tab-reparaciones');
+    if (tabRep) tabRep.style.display = 'none';
+    const repRootHidden = document.getElementById('_rep-root');
+    if (repRootHidden) repRootHidden.style.display = 'none';
 
     // Mostrar/ocultar campos según modo
     const contFecha = document.getElementById('container-fecha');
@@ -540,14 +644,22 @@ function switchTab(tab) {
     const crear   = document.getElementById('seccion-crear');
     const creados = document.getElementById('seccion-creados');
     const arcaCont = document.getElementById('arca-container');
+    const historialPres = document.getElementById('seccion-historial-presupuestos');
     const tabC = document.getElementById('tab-crear');
     const tabG = document.getElementById('tab-creados');
+    const tabH = document.getElementById('tab-historial-presupuestos');
+
+    if (crear) crear.style.display = tab === 'crear' ? 'block' : 'none';
+    if (creados) creados.style.display = tab === 'creados' ? 'block' : 'none';
+    if (historialPres) historialPres.style.display = tab === 'historial-presupuestos' ? 'block' : 'none';
+    if (tabC) tabC.classList.toggle('activo', tab === 'crear');
+    if (tabG) tabG.classList.toggle('activo', tab === 'creados');
+    if (tabH) tabH.classList.toggle('activo', tab === 'historial-presupuestos');
 
     if (tab === 'crear') {
-        if (crear)   crear.style.display   = 'block';
-        if (creados) creados.style.display  = 'none';
         if (tabC) { tabC.classList.add('activo'); }
         if (tabG) { tabG.classList.remove('activo'); }
+        if (tabH) { tabH.classList.remove('activo'); }
         if (arcaCont) arcaCont.style.display = 'none';
         // Ocultar vista de reparaciones si estaba abierta
         const repRoot = document.getElementById('_rep-root');
@@ -555,6 +667,14 @@ function switchTab(tab) {
         // Activar/desactivar tab de reparaciones
         const tabRep = document.getElementById('tab-reparaciones');
         if (tabRep) tabRep.classList.remove('activo');
+    } else if (tab === 'historial-presupuestos') {
+        if (modoApp !== 'presupuestos') { switchTab('crear'); return; }
+        if (arcaCont) arcaCont.style.display = 'none';
+        const repRoot = document.getElementById('_rep-root');
+        if (repRoot) repRoot.style.display = 'none';
+        const tabRep = document.getElementById('tab-reparaciones');
+        if (tabRep) tabRep.classList.remove('activo');
+        if (typeof cargarHistorialPresupuestosEmitidos === 'function') cargarHistorialPresupuestosEmitidos();
     } else if (tab === 'reparaciones') {
         if (crear)   crear.style.display   = 'none';
         if (creados) creados.style.display  = 'none';
@@ -612,8 +732,8 @@ function agregarItem(tipoBase = "", desc = "", cant = 1, precioForzado = null, m
 
             <div>
                 <label style="font-size: 12px; font-weight: bold; color: #5f6368;">Componente:</label>
-                <input type="text" class="maq-tipo" list="dl-${idUnico}" value="${tipoBase}" placeholder="Buscá en la lista o escribí libremente..." style="width:100%; padding:8px; border-radius:6px; border:1px solid #ccc; font-weight:bold;" oninput="actualizarPrecioItem(this)">
-                <datalist id="dl-${idUnico}">${opcionesHTML}</datalist>
+                <input type="text" class="maq-tipo" value="${tipoBase}" placeholder="Buscá en la lista o escribí libremente..." style="width:100%; padding:8px; border-radius:6px; border:1px solid #ccc; font-weight:bold;" oninput="actualizarPrecioItem(this); _mostrarSugerenciasComponente(this)" onfocus="_mostrarSugerenciasComponente(this)" autocomplete="off">
+                <div class="maq-sugerencias"></div>
             </div>
             
             <div class="cable-options" style="display:none; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 5px; background: #f1f3f4; padding: 10px; border-radius: 6px; border-left: 3px solid #fbbc04;">
@@ -647,6 +767,15 @@ function agregarItem(tipoBase = "", desc = "", cant = 1, precioForzado = null, m
                 </div>
                 ` : ''}
             </div>
+
+            ${modoApp === 'presupuestos' ? `
+            <div class="maq-iva-config">
+                <label for="iva-${idUnico}">Tratamiento de IVA:</label>
+                <select id="iva-${idUnico}" class="maq-iva-modo" onchange="calcularTotal()">
+                    <option value="con" selected>Con IVA (+21%)</option>
+                    <option value="sin">Sin IVA (no adicionar)</option>
+                </select>
+            </div>` : ''}
 
             <!-- 🔥 PREVISUALIZACIÓN DE IMÁGENES DEL ÍTEM 🔥 -->
             <div style="margin-top:12px; border-top:1px dashed #e0e0e0; padding-top:10px;">
@@ -686,7 +815,7 @@ function previewItemImages(inputEl, previewContainerId) {
             const thumb = document.createElement('div');
             thumb.className = 'foto-preview-thumb';
             thumb.innerHTML = `
-                <img src="${url}" alt="${file.name}" title="${file.name}"
+                <img src="${url}" alt="${file.name}" title="${file.name}" loading="lazy"
                      onclick="abrirPreviewImagen('${url}')">
                 <button class="foto-remove" title="Quitar foto"
                         onclick="this.parentElement.remove()">✕</button>
@@ -773,40 +902,96 @@ function eliminarMaquinaDOM(idDiv) {
 
 function calcularTotal() {
     let subtotal = 0;
+    let ivaAcumulado = 0;
     const items = document.querySelectorAll('.maquina-item');
-    
     items.forEach(item => {
         const cant = parseInt(item.querySelector('.maq-cant').value) || 0;
         const precioUnitario = parseFloat(item.querySelector('.maq-precio').value) || 0;
-        
         const subtotalItem = cant * precioUnitario;
         subtotal += subtotalItem;
-
-        // Solo calcula y llena los campos de IVA si estamos en modo presupuestos
         if (modoApp === 'presupuestos') {
-            const ivaItem = subtotalItem * 0.21;
-            const totalConIva = subtotalItem + ivaItem;
-            item.querySelector('.maq-iva').value = `$${Math.round(ivaItem).toLocaleString('es-AR')}`;
-            item.querySelector('.maq-final').value = `$${Math.round(totalConIva).toLocaleString('es-AR')}`;
+            const modoIva = item.querySelector('.maq-iva-modo')?.value || 'con';
+            const ivaItem = modoIva === 'con' ? subtotalItem * 0.21 : 0;
+            const ivaCampo = item.querySelector('.maq-iva');
+            const finalCampo = item.querySelector('.maq-final');
+            if (ivaCampo) ivaCampo.value = `$${Math.round(ivaItem).toLocaleString('es-AR')}`;
+            if (finalCampo) finalCampo.value = `$${Math.round(subtotalItem + ivaItem).toLocaleString('es-AR')}`;
+            ivaAcumulado += ivaItem;
         }
     });
-
     let totalFinal = subtotal;
-    
-    // Matemática general de la caja de abajo
     if (modoApp === 'presupuestos') {
-        const ivaTotal = subtotal * 0.21;
-        totalFinal = subtotal + ivaTotal;
-        document.getElementById('subtotal-precio').innerText = `$${Math.round(subtotal).toLocaleString('es-AR')}`;
-        document.getElementById('iva-precio').innerText = `$${Math.round(ivaTotal).toLocaleString('es-AR')}`;
+        totalFinal = subtotal + ivaAcumulado;
+        const subEl = document.getElementById('subtotal-precio');
+        const ivaEl = document.getElementById('iva-precio');
+        if (subEl) subEl.innerText = `$${Math.round(subtotal).toLocaleString('es-AR')}`;
+        if (ivaEl) ivaEl.innerText = `$${Math.round(ivaAcumulado).toLocaleString('es-AR')}`;
     }
-    document.getElementById('input-total-manual').value = Math.round(totalFinal);
+    const totalEl = document.getElementById('input-total-manual');
+    if (totalEl) totalEl.value = Math.round(totalFinal);
     return totalFinal;
 }
 
+function _normalizarClaveClientePpto(v) {
+    return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+}
+function _autocompletarDatosClientePresupuesto(nombre) {
+    const key = _normalizarClaveClientePpto(nombre);
+    const clientes = window._clientesPresupuestoCache || [];
+    const match = clientes.find(c => _normalizarClaveClientePpto(c.nombre) === key);
+    const cuitInput = document.getElementById('input-cuit');
+    if (cuitInput) cuitInput.value = match && match.cuit ? String(match.cuit).trim() : '';
+    return match || null;
+}
+function _escapeHtmlPpto(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function _mostrarSugerenciasComponente(input) {
+    const item = input.closest('.maquina-item');
+    if (!item) return;
+    const query = _normalizarClaveClientePpto(input.value);
+    let box = item.querySelector('.maq-sugerencias');
+    if (!box) {
+        box = document.createElement('div');
+        box.className = 'maq-sugerencias';
+        // El menú ocupa su propio espacio debajo del input: nunca tapa el texto.
+        box.style.cssText = 'position:relative;display:block;width:100%;z-index:20;';
+        input.insertAdjacentElement('afterend', box);
+    }
+    const catalogo = Object.entries(PRECIOS_PRESUPUESTOS || {});
+    const resultados = catalogo.filter(([nombre]) => !query || _normalizarClaveClientePpto(nombre).includes(query)).slice(0,12);
+    if (!resultados.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div style="position:relative;width:100%;max-height:230px;overflow:auto;margin-top:6px;background:var(--inf-card,#20283a);border:1px solid var(--inf-border,#475569);border-radius:9px;box-shadow:0 8px 20px #0005;">` +
+        resultados.map(([nombre,info]) => {
+            const usd = info.moneda === 'USD';
+            const ars = usd ? Math.round(Number(info.precio||0) * (Number(valorDolarOficial)||1000)) : Math.round(Number(info.precio||0));
+            const price = usd ? `U$D ${Number(info.precio||0).toLocaleString('es-AR')} · $${ars.toLocaleString('es-AR')} + IVA` : `$${ars.toLocaleString('es-AR')} + IVA`;
+            return `<button type="button" data-componente="${_escapeHtmlPpto(nombre)}" style="display:flex;width:100%;justify-content:space-between;gap:12px;text-align:left;padding:10px 12px;background:transparent;border:0;border-bottom:1px solid var(--inf-border,rgba(255,255,255,.08));color:var(--inf-text,#f8fafc);cursor:pointer;"><span style="font-weight:750">${_escapeHtmlPpto(nombre)}</span><span style="white-space:nowrap;color:var(--inf-muted,#94a3b8);font-size:11px">${price}</span></button>`;
+        }).join('') + '</div>';
+    box.querySelectorAll('button[data-componente]').forEach(btn => btn.addEventListener('click', () => {
+        input.value = btn.dataset.componente;
+        box.innerHTML = '';
+        actualizarPrecioItem(input);
+    }));
+}
+
+// Completa CUIT también cuando el nombre se escribe/pega manualmente y no se elige del menú.
+document.addEventListener('DOMContentLoaded', () => {
+    const gym = document.getElementById('input-gym');
+    if (gym) {
+        gym.addEventListener('change', () => {
+            if (modoApp === 'presupuestos') _autocompletarDatosClientePresupuesto(gym.value.trim());
+        });
+        gym.addEventListener('blur', () => setTimeout(() => {
+            if (modoApp === 'presupuestos') _autocompletarDatosClientePresupuesto(gym.value.trim());
+        }, 120));
+    }
+});
+
 function filtrarGimnasiosPersonalizado() {
     const input = document.getElementById('input-gym');
-    const texto = input.value.toLowerCase();
+    const normalizarBusqueda = x => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "");
+    const texto = normalizarBusqueda(input.value);
     const sugerenciasBox = document.getElementById('sugerencias-gym');
     
     // Limpiamos lo anterior
@@ -819,7 +1004,12 @@ function filtrarGimnasiosPersonalizado() {
     }
 
     const listaUsar = modoApp === 'ofertas' ? globalGymsOfertas : globalGymsPresupuestos;
-    const filtrados = listaUsar.filter(g => g.toLowerCase().includes(texto));
+    const vistos = new Set();
+    const filtrados = listaUsar.filter(g => {
+        const key = String(g || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (!key || vistos.has(key) || !normalizarBusqueda(g).includes(texto)) return false;
+        vistos.add(key); return true;
+    });
 
     sugerenciasBox.innerHTML = '';
     
@@ -830,12 +1020,17 @@ function filtrarGimnasiosPersonalizado() {
 
     filtrados.forEach(gym => {
         const div = document.createElement('div');
-        div.style.cssText = "padding: 15px; border-bottom: 1px solid #eee; cursor: pointer; color: #333; font-weight:bold; font-size: 15px;";
+        div.className = "sugerencia-item";
         div.innerText = gym;
         
         div.onclick = () => {
             input.value = gym;
             sugerenciasBox.style.display = 'none'; // Cerramos la lista
+            if (modoApp === 'presupuestos') {
+                const clienteMatch = _autocompletarDatosClientePresupuesto(gym);
+                const cuitInput = document.getElementById('input-cuit');
+                if (cuitInput && !clienteMatch?.cuit) cuitInput.value = '';
+            }
             
             // 🔥 IMPORTANTE: Forzamos que aparezcan las burbujas
             if (modoApp === 'presupuestos') {

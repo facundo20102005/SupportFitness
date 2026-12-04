@@ -1,4 +1,4 @@
-console.info('[inf-docs] build 2026-09-30 · Notas de crédito / Ver PDF doble');
+console.info('[inf-docs] build 2026-12-04 · Fase 6.17 modal correo e informe con seguimiento / fechas');
 // ── inf-docs.js — Documentos, ítems, PDF y correo ─────────────
 
 // ── Refresco instantáneo: estilos (sin animación al redibujar, aviso flotante, resaltado) ──
@@ -119,13 +119,32 @@ function _restaurarPosicionLista() {
     });
 }
 
+async function _comprimirImagenPresupuesto(src) {
+    if (!src || !String(src).startsWith('data:image/')) return '';
+    try {
+        const img = new Image();
+        img.src = src;
+        await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+        const max = 1500, scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.76);
+    } catch (e) { console.warn('No se pudo preparar una foto del presupuesto', e); return ''; }
+}
+
 async function guardarDocumento() {
     const cliente = document.getElementById('input-gym').value.trim();
     const frecObj = modoApp === 'ofertas' ? document.getElementById('informe-frecuencia').value : "";
     const totalFinal = parseFloat(document.getElementById('input-total-manual').value) || 0;
     
     // Capturamos el CUIT
-    const cuitVal = document.getElementById('input-cuit') ? document.getElementById('input-cuit').value.trim() : "";
+    let cuitVal = document.getElementById('input-cuit') ? document.getElementById('input-cuit').value.trim() : "";
+    if (!cuitVal && modoApp === 'presupuestos' && typeof _autocompletarDatosClientePresupuesto === 'function') {
+        const datosCliente = _autocompletarDatosClientePresupuesto(cliente);
+        if (datosCliente?.cuit) { cuitVal = String(datosCliente.cuit).trim(); const ci=document.getElementById('input-cuit'); if(ci) ci.value=cuitVal; }
+    }
     
     if (!cliente) { mostrarMensaje('⚠️ Identificá el gimnasio.', 'error'); return; }
 
@@ -133,21 +152,28 @@ async function guardarDocumento() {
     if (itemsDOM.length === 0) { mostrarMensaje('⚠️ Agregá al menos un ítem.', 'error'); return; }
 
     let maquinas = [];
-    itemsDOM.forEach(item => {
+    const fotosPDF = [];
+    for (const item of itemsDOM) {
         const tipo = item.querySelector('.maq-tipo').value.trim() || "Sin Especificar";
         let isCable = tipo.toLowerCase().includes('cable');
         let metros = isCable ? (parseFloat(item.querySelector('.maq-metros').value) || 0) : null;
         let terminales = isCable ? (parseInt(item.querySelector('.maq-terminales').value) || 0) : null;
         
+        const desc = item.querySelector('.maq-desc').value.trim();
         maquinas.push({
-            tipo: tipo,
-            desc: item.querySelector('.maq-desc').value.trim(),
+            tipo: tipo, desc: desc,
             cant: parseInt(item.querySelector('.maq-cant').value) || 1,
             precio: parseFloat(item.querySelector('.maq-precio').value) || 0,
-            metros: metros,
-            terminales: terminales
+            iva: item.querySelector('.maq-iva-modo')?.value || 'con',
+            metros: metros, terminales: terminales
         });
-    });
+        // Las fotos se previsualizan antes de guardar. Se comprimen para no exceder límites de Apps Script.
+        const imgs = Array.from(item.querySelectorAll('.foto-preview-thumb img'));
+        for (const img of imgs) {
+            const dataUrl = await _comprimirImagenPresupuesto(img.src);
+            if (dataUrl) fotosPDF.push({ dataUrl, detalle: desc || tipo, nombre: `Item ${maquinas.length}` });
+        }
+    }
 
     let estadoActual = "Pendiente";
     if (idEditando) {
@@ -178,7 +204,7 @@ async function guardarDocumento() {
             cuit: cuitVal,
             numFactura: idEditando ? (documentosGuardados.find(i => i.id === idEditando)?.numFactura || "") : "",
             // Presupuestos NUEVOS creados a mano son Reparacion; al editar se respeta el tipo que ya tenía
-            tipoDoc: idEditando ? (documentosGuardados.find(i => i.id === idEditando)?.tipoDoc || "") : "Reparacion",
+            tipoDoc: idEditando ? (documentosGuardados.find(i => i.id === idEditando)?.tipoDoc || "") : (modoApp === "presupuestos" ? "Presupuesto" : "Reparacion"),
             remito: idEditando ? (documentosGuardados.find(i => i.id === idEditando)?.remito || "") : ""
         }
     };
@@ -189,14 +215,40 @@ async function guardarDocumento() {
 
     // Datos de antes (para saber si cambió el nombre y poder propagarlo por CUIT)
     const _prevDoc = idEditando ? documentosGuardados.find(i => i.id === idEditando) : null;
-    const _nombreAntes = _prevDoc ? String(_prevDoc.cliente || '') : '';
+    const _nombreAntes = _prevDoc ? String(_prevDoc.cliente || '') : (window._editarPptoEmitido ? String(window._pptoNombreAntes || '') : '');
 
+    let avisoPDF = '';
     try {
-        await llamarAPI({ accion: "guardarDocumentoBD", payload: payloadDoc });
-
-        // 🔥 Reflejar el cambio YA en la lista (sin recargar la página) 🔥
+        // Los presupuestos nuevos pertenecen a la etapa de EMISIÓN.
+        // No se insertan en "Presupuestos de Reparacion": esa hoja se reserva para la etapa posterior a la aprobación.
         const _editadoId = idEditando;
-        _guardarDocumentoLocal(payloadDoc.datos, payloadDoc.hoja);
+        if (modoApp === 'presupuestos' && (!_editadoId || window._editarPptoEmitido)) {
+            mostrarMensaje('⏳ Generando presupuesto y archivando el PDF...', 'cargando');
+            const pdfResult = await llamarAPI({ accion: 'actualizarPlantillaYExportarPDF', payload: {
+                id: String(payloadDoc.datos.id), cliente: payloadDoc.datos.cliente, cuit: payloadDoc.datos.cuit,
+                fecha: payloadDoc.datos.fecha, total: payloadDoc.datos.total, tipoDoc: 'Presupuesto',
+                items: payloadDoc.datos.items, fotos: fotosPDF,
+                remito: remitoSeleccionadoPresupuesto || "",
+                fechaVisitaKey: fechaSeleccionadaKey || ""
+            }});
+            if (!pdfResult || !pdfResult.ok || !pdfResult.driveUrl) {
+                throw new Error(pdfResult?.error || 'No se pudo generar y archivar el PDF.');
+            }
+            window._ultimoPresupuestoPDF = pdfResult;
+            _guardarDocumentoLocal(payloadDoc.datos, payloadDoc.hoja);
+            mostrarMensaje('✅ Presupuesto emitido y guardado en Presupuestos Support.', 'exito');
+            cargarHistorialPresupuestosEmitidos();
+            // La visita queda fuera de la lista de presupuestables sólo después
+            // de que el PDF se haya creado correctamente.
+            if (typeof cargarDatosBase === 'function') {
+                await cargarDatosBase();
+                if (typeof mostrarBurbujasFecha === 'function') mostrarBurbujasFecha(cliente);
+            }
+        } else {
+            // Ofertas y ediciones de documentos ya existentes mantienen su flujo original.
+            await llamarAPI({ accion: "guardarDocumentoBD", payload: payloadDoc });
+            _guardarDocumentoLocal(payloadDoc.datos, payloadDoc.hoja);
+        }
         const _cuitDig = String(cuitVal || '').replace(/\D/g, '');
         if (_editadoId && _cuitDig.length >= 8 && cliente !== _nombreAntes) {
             _aplicarNombrePorCuitLocal(cuitVal, cliente);
@@ -207,6 +259,9 @@ async function guardarDocumento() {
             }
         }
         idEditando = null;
+        window._editarPptoEmitido = false;
+        window._pptoNombreAntes = '';
+        document.getElementById('_ppto-revision-banner')?.remove();
         
         document.getElementById('input-gym').value = '';
         if (document.getElementById('input-cuit')) document.getElementById('input-cuit').value = '';
@@ -219,7 +274,7 @@ async function guardarDocumento() {
         if(detBurbujas) detBurbujas.style.display = 'none';
         
         agregarItem();
-        mostrarMensaje('✅ Guardado exitosamente.', 'exito');
+        mostrarMensaje(avisoPDF || (modoApp === 'presupuestos' && !_editadoId ? '✅ Presupuesto creado y archivado en Drive.' : '✅ Guardado exitosamente.'), avisoPDF ? 'error' : 'exito');
 
         // Usar el id que ya tenemos en el payload (el backend devuelve string, no objeto con id)
         const nuevoId = payloadDoc.datos.id;
@@ -231,7 +286,8 @@ async function guardarDocumento() {
             if (btnPDF)  btnPDF.onclick  = (e) => abrirVistaPresupuesto(nuevoId, e.currentTarget);
             if (btnMail) btnMail.onclick = () => prepararMail(nuevoId);
         }
-        setTimeout(() => switchTab('creados'), 450);
+        if (modoApp === 'presupuestos' && typeof cargarHistorialPresupuestosEmitidos === 'function') cargarHistorialPresupuestosEmitidos();
+        setTimeout(() => switchTab(modoApp === 'presupuestos' ? 'crear' : 'creados'), 450);
     } catch (e) {
         const msg = e?.message || String(e) || 'Error desconocido';
         // [debug removed] console.error('guardarDocumento error:', e...)
@@ -741,6 +797,9 @@ function _renderizarTarjetasBase() {
     // 3. Buscador
     const textoBuscado = (document.getElementById('buscador-global')?.value || "").toLowerCase().trim();
     let filtrados = documentosGuardados.filter(d => {
+        // Los presupuestos emitidos viven en Presupuestos_Emitidos y NO son reparaciones
+        // hasta que la factura se verifica en ARCA y el backend los transfiere como Reparacion.
+        if (/presupuesto/i.test(String(d.tipoDoc || ''))) return false;
         let itemsStr  = d.items && Array.isArray(d.items) ? d.items.map(i => i.tipo + " " + i.desc).join(" ") : "";
         let numFactFix = String(d.numFactura || "");
         let tipoFacturaOculto = "";
@@ -1233,16 +1292,462 @@ function _ocultarProgressPDF(btnEl) {
 //  📄 GENERADOR DE PRESUPUESTO PDF
 // ════════════════════════════════════════════════════════════════
 
-// ════════════════════════════════════════════════════════════════
-//  📄 GENERADOR PDF REAL — jsPDF  (landscape A4, réplica exacta del Excel)
-//  Columnas Excel: A(9.14), B(13), C(7.86), D(60.29), E(9.71), F(16.29), G(22) chars
-//  Página: landscape, márgenes 0.25" = 6.35mm
-// ════════════════════════════════════════════════════════════════
+// Historial persistente de PDFs generados. La fuente es la hoja Presupuestos_Emitidos.
+async function cargarHistorialPresupuestosEmitidos() {
+    const cont = document.getElementById('lista-historial-presupuestos-emitidos');
+    if (!cont || modoApp !== 'presupuestos') return;
+    cont.innerHTML = '<div style="padding:10px 0;color:var(--inf-muted);font-size:13px;">Cargando presupuestos...</div>';
+    try {
+        const rows = await llamarAPI({ accion: 'obtenerHistorialPresupuestosEmitidos', payload: {} });
+        window._historialPresupuestosEmitidosRows = Array.isArray(rows) ? rows : [];
+        if (!window._historialPresupuestosEmitidosRows.length) {
+            const contador = document.getElementById('contador-historial-presupuestos');
+            if (contador) contador.textContent = '';
+            cont.innerHTML = '<div style="padding:16px;text-align:center;color:var(--inf-muted);font-size:13px;">Todavía no hay presupuestos emitidos.</div>';
+            return;
+        }
+        _renderizarHistorialPresupuestosEmitidos();
+    } catch (e) {
+        cont.innerHTML = `<div style="padding:12px;color:var(--inf-rojo);font-size:13px;">No se pudo cargar el historial: ${String(e.message || e).replace(/</g,'&lt;')}</div>`;
+    }
+}
+
+// Filtra el historial sin volver a consultar Google Sheets en cada tecla.
+function filtrarHistorialPresupuestosEmitidos(valor) {
+    window._filtroHistorialPresupuestosEmitidos = String(valor || '');
+    _renderizarHistorialPresupuestosEmitidos();
+}
+function filtrarEstadoHistorialPresupuestos(estado) {
+    window._filtroEstadoHistorialPresupuestos = String(estado || 'Todos');
+    document.querySelectorAll('#filtros-estado-historial-presupuestos [data-estado-ppto]').forEach(btn => {
+        btn.classList.toggle('activo', btn.dataset.estadoPpto === window._filtroEstadoHistorialPresupuestos);
+    });
+    _renderizarHistorialPresupuestosEmitidos();
+}
+function limpiarBusquedaHistorialPresupuestos() {
+    const input = document.getElementById('buscador-historial-presupuestos');
+    if (input) input.value = '';
+    filtrarHistorialPresupuestosEmitidos('');
+    input?.focus();
+}
+function cambiarOrdenHistorialPresupuestos() {
+    window._ordenHistorialPresupuestos = window._ordenHistorialPresupuestos === 'asc' ? 'desc' : 'asc';
+    const btn = document.getElementById('btn-orden-historial-ppto');
+    if (btn) btn.textContent = window._ordenHistorialPresupuestos === 'asc' ? '↑ Más antiguos primero' : '↓ Más recientes primero';
+    _renderizarHistorialPresupuestosEmitidos();
+}
+function _fechaPptoDate(v) {
+    if (v instanceof Date) return v;
+    const x=String(v||'').trim(); let m=x.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if(m) return new Date(Number(m[1]),Number(m[2])-1,Number(m[3]));
+    m=x.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+    if(m) return new Date(Number(m[3]),Number(m[2])-1,Number(m[1]));
+    const d=new Date(x); return Number.isNaN(d.getTime())?null:d;
+}
+function _renderizarHistorialPresupuestosEmitidos() {
+    const cont = document.getElementById('lista-historial-presupuestos-emitidos');
+    if (!cont) return;
+    const todas = window._historialPresupuestosEmitidosRows || [];
+    const normalizar = v => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const q = normalizar(window._filtroHistorialPresupuestosEmitidos || document.getElementById('buscador-historial-presupuestos')?.value || '').trim();
+    const terminos = q.split(/\s+/).filter(Boolean);
+    const estadoFiltro = window._filtroEstadoHistorialPresupuestos || 'Todos';
+    let rows = todas.filter(r => {
+        const campos = [r.cliente,r.cuit,r.total,r.fecha,r.estado,r.estadoPago,r.correo,r.id];
+        const texto = normalizar(campos.join(' '));
+        const totalPlano=String(Number(r.total||0)), totalLocale=Number(r.total||0).toLocaleString('es-AR');
+        const busqueda=texto+' '+normalizar(totalPlano)+' '+normalizar(totalLocale);
+        const estado=normalizar(r.estado||'Pendiente de envío');
+        // Cancelados no ocupan la vista general; siguen disponibles en su filtro y en informes.
+        const esCancelado=estado.includes('cancel')||estado.includes('anulad');
+        const coincideEstado = estadoFiltro === 'Todos' ? !esCancelado :
+            (estadoFiltro === 'Creados' && (estado.includes('pendiente de envio')||estado.includes('pendiente de aprobacion')||estado==='pendiente'||estado==='creado')) ||
+            (estadoFiltro === 'Enviado' && estado === 'enviado') ||
+            (estadoFiltro === 'Aprobado' && estado === 'aprobado') ||
+            (estadoFiltro === 'Facturado' && estado === 'facturado') ||
+            (estadoFiltro === 'Cancelado' && esCancelado);
+        return coincideEstado && terminos.every(t=>busqueda.includes(t));
+    });
+    const orden=window._ordenHistorialPresupuestos||'desc';
+    rows.sort((a,b)=>{const da=_fechaPptoDate(a.fecha),db=_fechaPptoDate(b.fecha);const delta=(da?da.getTime():0)-(db?db.getTime():0);return orden==='asc'?delta:-delta;});
+    const contador=document.getElementById('contador-historial-presupuestos');
+    if(contador) contador.textContent=q?`${rows.length} de ${todas.length} presupuestos encontrados`:`${rows.length} presupuestos activos`;
+    if(!rows.length){cont.innerHTML='<div style="padding:18px;text-align:center;color:var(--inf-muted);font-size:13px;border:1px dashed var(--inf-border);border-radius:10px;">No se encontraron presupuestos con esa búsqueda.</div>';return;}
+    const escHtml=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const fmtFecha=v=>{const d=_fechaPptoDate(v);return d?`${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`:String(v||'—');};
+    const grupos={};
+    rows.forEach(r=>{const d=_fechaPptoDate(r.fecha);const key=d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`:'Sin fecha';(grupos[key] ||= []).push(r);});
+    const nombresMes=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+    const htmlMes=Object.entries(grupos).map(([key,items],ix)=>{
+        const [yy,mm]=key.split('-');const titulo=key==='Sin fecha'?key:`${nombresMes[Number(mm)-1]} ${yy}`;
+        const tarjetas=items.map(r=>{
+            const id=String(r.id||'').replace(/[^a-zA-Z0-9_-]/g,'');
+            const cliente=escHtml(r.cliente||'Gimnasio sin nombre');
+            const total=Number(r.total||0).toLocaleString('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0});
+            const estado=String(r.estado||'Pendiente de envío');
+            const estadoN=normalizar(estado);
+            const esPendiente=estadoN.includes('pendiente')||estadoN==='creado'||estadoN==='creada';
+            const cls=estadoN.includes('cancel')?'cancelado':estadoN.includes('factur')?'facturado':estadoN.includes('aprob')?'aprobado':esPendiente?'creado':estadoN.includes('envi')?'enviado':'creado';
+            const link=r.url?`<button type="button" onclick="abrirPDFPresupuestoEmitido('${id}','${escHtml(r.url)}')" class="ppto-action-link">📄 Ver PDF</button>`:'<span class="ppto-muted">Sin PDF</span>';
+            const folder=r.carpetaUrl?`<a href="${escHtml(r.carpetaUrl)}" target="_blank" rel="noopener" class="ppto-action-link">📁 Carpeta</a>`:'';
+            const meta=`${fmtFecha(r.fecha)} · ${total}`;
+            let acciones='';
+            if(cls==='creado') acciones=`<button class="ppto-action ppto-edit" onclick="editarPresupuestoEmitido('${id}')">✏️ Editar</button><button class="ppto-action ppto-send" onclick="prepararMailPresupuestoEmitido('${id}')">✉ Enviar Mail</button><button class="ppto-action ppto-cancel" onclick="cancelarPresupuestoEmitido('${id}')">✕ Cancelar</button>`;
+            else if(cls==='enviado') acciones=`<button class="ppto-action ppto-edit" onclick="editarPresupuestoEmitido('${id}')">✏️ Editar</button><button class="ppto-action ppto-approve" onclick="actualizarEstadoPresupuestoEmitidoUI('${id}','Aprobado','')">✓ Aprobado</button><button class="ppto-action ppto-send" onclick="prepararMailPresupuestoEmitido('${id}')">✉ Reenviar / otro correo</button>`;
+            else if(cls==='aprobado') acciones=`<div class="ppto-extra">CUIT: <b>${escHtml(r.cuit||'No informado')}</b></div><button class="ppto-action ppto-send" onclick="prepararMailFacturaPresupuestoEmitido('${id}')">✉ Preparar Mail</button><button class="ppto-action ppto-approve" onclick="abrirModalFacturaPresupuestoEmitido('${id}')">🧾 Pasar a Facturado</button>`;
+            else if(cls==='facturado') acciones=`<div class="ppto-extra">Factura: <b>${escHtml(r.tipoFactura||'')} ${escHtml(r.numeroFactura||'')}</b></div><div class="ppto-extra">Pago: ${escHtml(r.estadoPago||'Pendiente de pago')}</div>`;
+            else acciones='<span class="ppto-muted">Presupuesto cancelado</span>';
+            return `<article class="ppto-card ppto-estado-${cls}"><div class="ppto-main"><div class="ppto-client">${cliente}</div><div class="ppto-meta">${escHtml(meta)}</div><div class="ppto-status"><span class="ppto-pill ppto-pill-${cls}">${escHtml(estado)}</span>${cls==='facturado'&&r.estadoPago?`<span class="ppto-pill ppto-pill-pago">${escHtml(r.estadoPago)}</span>`:''}</div><div class="ppto-actions">${acciones}</div></div><div class="ppto-links">${link}${folder}</div></article>`;
+        }).join('');
+        return `<details class="ppto-month" ${ix===0?'open':''}><summary><span>📅 ${escHtml(titulo)}</span><span>${items.length} presupuesto${items.length===1?'':'s'}　⌄</span></summary><div class="ppto-month-list">${tarjetas}</div></details>`;
+    }).join('');
+    cont.innerHTML=htmlMes;
+}
+async function cancelarPresupuestoEmitido(id){
+    const row=(window._historialPresupuestosEmitidosRows||[]).find(r=>String(r.id)===String(id));
+    const cliente=row?.cliente||'este presupuesto';
+    const ok=await modalConfirmar({titulo:'¿Cancelar presupuesto?',mensaje:`¿Estás seguro de cancelar el presupuesto de ${cliente}?\n\nDejará de aparecer en la lista principal, pero se conservará en el registro histórico y en los informes.`,icono:'🗑️',color:'#dc2626',btnOk:'Sí, cancelar',btnCancel:'Volver'});
+    if(!ok)return;
+    await _guardarEstadoPresupuestoEmitido(id,'Cancelado','',null);
+}
+async function editarPresupuestoEmitido(id){
+    const row=(window._historialPresupuestosEmitidosRows||[]).find(r=>String(r.id)===String(id));
+    if(!row){mostrarMensaje('No se encontró el presupuesto. Actualizá el historial.','error');return;}
+    if(!Array.isArray(row.items)||!row.items.length){mostrarMensaje('Este presupuesto no tiene sus ítems guardados en el historial. No se puede crear una revisión automática.','error');return;}
+    if(typeof setModoApp==='function') setModoApp('presupuestos');
+    if(typeof switchTab==='function') switchTab('crear');
+    idEditando = row.id;
+    window._editarPptoEmitido = true;
+    window._pptoNombreAntes = row.cliente || ''; 
+    document.getElementById('_ppto-revision-banner')?.remove();
+    const gym=document.getElementById('input-gym'),cuit=document.getElementById('input-cuit'),fecha=document.getElementById('input-fecha-presup'),lista=document.getElementById('lista-maquinas-dom');
+    if(gym) gym.value=row.cliente||''; if(cuit)cuit.value=row.cuit||''; if(fecha)fecha.value=fmtFechaPresupuesto(row.fecha);
+    if(lista)lista.innerHTML='';
+    row.items.forEach(it=>{
+        agregarItem(it.tipo||'',it.desc||'',Number(it.cant)||1,Number(it.precio)||0,Number(it.metros)||1,Number(it.terminales)||2);
+        const el=lista?.lastElementChild; if(!el)return;
+        const iva=el.querySelector('.maq-iva-modo'); if(iva)iva.value=it.iva==='sin'?'sin':'con';
+        const precio=el.querySelector('.maq-precio'); if(precio)precio.value=Number(it.precio)||0;
+    });
+    if(typeof calcularTotal==='function')calcularTotal();
+    const total=document.getElementById('input-total-manual'); if(total)total.value=Number(row.total)||0;
+    const banner=document.createElement('div');banner.id='_ppto-revision-banner';banner.style.cssText='display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px;margin:8px 0 12px;border:1px solid #2563eb;border-radius:10px;background:#1e3a5f;color:#fff;font-size:12px';
+    banner.innerHTML='<span><b>Editar presupuesto enviado</b><br>Podés agregar trabajos o actualizar precios. Se reemplazará el PDF del mismo presupuesto y conservará su estado.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" style="border:0;border-radius:8px;padding:9px 11px;background:#2563eb;color:white;font-weight:900;cursor:pointer" onclick="actualizarPreciosRevisionPresupuesto()">↻ Actualizar precios vigentes</button><button type="button" style="border:1px solid #64748b;border-radius:8px;padding:9px 11px;background:#334155;color:white;font-weight:800;cursor:pointer" onclick="salirEdicionPresupuestoEmitido()">✕ Salir de edición</button></div>';
+    lista?.parentElement?.insertBefore(banner,lista);
+    mostrarMensaje('Se cargó el presupuesto para editarlo. Al guardar se actualizará el PDF del mismo registro. Podés actualizar los precios o agregar trabajos.','exito');
+}
+
+async function actualizarPreciosRevisionPresupuesto(){
+    const items=[...document.querySelectorAll('#lista-maquinas-dom .maq-tipo')];
+    if(!items.length){mostrarMensaje('No hay componentes para actualizar.','aviso');return;}
+    const ok=await modalConfirmar({titulo:'Actualizar precios vigentes',mensaje:'Se reemplazarán los precios unitarios de los componentes reconocidos por los valores actuales del catálogo. Los componentes sin coincidencia conservarán su precio. ¿Querés continuar?',icono:'↻',color:'#2563eb',btnOk:'Actualizar precios',btnCancel:'Ahora no'});
+    if(!ok)return;
+    let actualizados=0;
+    items.forEach(input=>{try{const antes=Number(input.closest('.maquina-item')?.querySelector('.maq-precio')?.value||0);actualizarPrecioItem(input);const despues=Number(input.closest('.maquina-item')?.querySelector('.maq-precio')?.value||0);if(despues!==antes)actualizados++;}catch(e){console.warn('No se pudo actualizar precio',e);}});
+    if(typeof calcularTotal==='function')calcularTotal();
+    mostrarMensaje(`Precios revisados. ${actualizados} componente(s) actualizaron su importe. Revisá los valores antes de guardar.`,'exito');
+}
+async function salirEdicionPresupuestoEmitido(){
+    const ok=await modalConfirmar({titulo:'¿Salir de la edición?',mensaje:'Se descartarán los cambios que todavía no guardaste y volverás al formulario de presupuesto nuevo.',icono:'↩️',color:'#64748b',btnOk:'Salir y descartar',btnCancel:'Seguir editando'});
+    if(!ok)return;
+    idEditando=null;window._editarPptoEmitido=false;window._pptoNombreAntes='';
+    document.getElementById('_ppto-revision-banner')?.remove();
+    const gym=document.getElementById('input-gym'),cuit=document.getElementById('input-cuit'),lista=document.getElementById('lista-maquinas-dom'),total=document.getElementById('input-total-manual');
+    if(gym)gym.value='';if(cuit)cuit.value='';if(lista)lista.innerHTML='';if(total)total.value='';
+    if(typeof agregarItem==='function')agregarItem();
+    if(typeof calcularTotal==='function')calcularTotal();
+    mostrarMensaje('Saliste de la edición. El presupuesto enviado original no fue modificado.','exito');
+}
+window.actualizarPreciosRevisionPresupuesto=actualizarPreciosRevisionPresupuesto;
+window.salirEdicionPresupuestoEmitido=salirEdicionPresupuestoEmitido;
+
+function fmtFechaPresupuesto(v){
+    const d=_fechaPptoDate(v);
+    return d?`${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`:String(v||'');
+}
+function _fmtFechaHoraInforme(v){
+    if(v===null||v===undefined||String(v).trim()==='') return '—';
+    const raw=String(v).trim();
+    // Las fechas sin hora se muestran como fecha simple; los timestamps conservan hora.
+    const tieneHora=/T\d{2}:\d{2}| \d{1,2}:\d{2}/.test(raw);
+    if(!tieneHora) return fmtFechaPresupuesto(raw);
+    const d=new Date(raw);
+    if(Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleString('es-AR',{
+        timeZone:'America/Argentina/Buenos_Aires',
+        day:'2-digit',month:'2-digit',year:'numeric',
+        hour:'2-digit',minute:'2-digit',hour12:false
+    })+' hs';
+}
+function _estadoSeguimientoInforme(r){
+    const estado=String(r.estado||'Pendiente de envío').trim().toLowerCase();
+    if(estado.includes('factur')){
+        const tipo=String(r.tipoFactura||'').trim();
+        const numero=String(r.numeroFactura||'').trim();
+        const factura=[tipo?`Factura ${tipo}`:'Factura',numero].filter(Boolean).join(' ');
+        return `Facturado${numero||tipo?' · '+factura:''}`;
+    }
+    if(estado.includes('aprob')) return 'Aprobado';
+    if(estado.includes('cancel')) return 'Cancelado';
+    if(estado.includes('envi')) return 'Enviado · Sin respuesta';
+    return 'Creado · Sin enviar';
+}
+function _fechaMovimientoInforme(r){
+    const estado=String(r.estado||'').toLowerCase();
+    if(estado.includes('factur')) return r.fechaFacturado||r.fechaAprobado||r.fechaEnviado||r.fechaCreado||r.tsEstado||'';
+    if(estado.includes('aprob')) return r.fechaAprobado||r.fechaEnviado||r.fechaCreado||r.tsEstado||'';
+    if(estado.includes('envi')) return r.fechaEnviado||r.fechaCreado||r.tsEstado||'';
+    return r.fechaCreado||r.tsEstado||r.fecha||'';
+}
+function abrirInformePresupuestos(){
+    document.getElementById('_modal-informe-presupuestos')?.remove();
+    const overlay=document.createElement('div');overlay.id='_modal-informe-presupuestos';overlay.style.cssText='position:fixed;inset:0;z-index:100010;background:#020617cc;display:flex;align-items:center;justify-content:center;padding:16px;';
+    const estados=['Creados','Enviado','Aprobado','Facturado','Cancelado'];
+    overlay.innerHTML=`<section style="width:min(560px,100%);max-height:90vh;overflow:auto;background:var(--inf-card,#1e293b);color:var(--inf-text,#f8fafc);border:1px solid var(--inf-border,#475569);border-radius:16px;padding:20px;box-shadow:0 20px 60px #0008"><h3 style="margin:0 0 8px">📊 Informe de presupuestos</h3><p style="color:var(--inf-muted);font-size:12px">Elegí el período y los estados que querés incluir. Los cancelados también se conservan para auditoría.</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><label>Desde<input id="_inf-ppto-desde" type="date" style="display:block;width:100%;padding:10px;margin-top:5px"></label><label>Hasta<input id="_inf-ppto-hasta" type="date" style="display:block;width:100%;padding:10px;margin-top:5px"></label></div><div style="margin:15px 0 8px;font-weight:800">Estados a incluir</div><div style="display:flex;flex-wrap:wrap;gap:10px">${estados.map(e=>`<label style="font-size:12px"><input type="checkbox" class="_inf-ppto-estado" value="${e}" checked> ${e}</label>`).join('')}</div><div style="display:flex;gap:8px;margin-top:18px"><button id="_inf-ppto-cerrar" style="flex:1;padding:11px;border-radius:9px;border:1px solid var(--inf-border);background:transparent;color:inherit">Cancelar</button><button id="_inf-ppto-generar" style="flex:1;padding:11px;border:0;border-radius:9px;background:#6d28d9;color:white;font-weight:900">Generar PDF</button></div></section>`;
+    document.body.appendChild(overlay);overlay.querySelector('#_inf-ppto-cerrar').onclick=()=>overlay.remove();overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.remove();});
+    const hoy=new Date(),desde=new Date(hoy.getFullYear(),hoy.getMonth(),1);const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    overlay.querySelector('#_inf-ppto-desde').value=iso(desde);overlay.querySelector('#_inf-ppto-hasta').value=iso(hoy);
+    overlay.querySelector('#_inf-ppto-generar').onclick=()=>{
+        const a=overlay.querySelector('#_inf-ppto-desde').value,b=overlay.querySelector('#_inf-ppto-hasta').value;
+        if(!a||!b||a>b){mostrarMensaje('Revisá el rango de fechas.','error');return;}
+        const selected=[...overlay.querySelectorAll('._inf-ppto-estado:checked')].map(x=>x.value);
+        const data=(window._historialPresupuestosEmitidosRows||[]).filter(r=>{const d=_fechaPptoDate(r.fecha);if(!d)return false;const key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;const estado=String(r.estado||'Pendiente de envío');const st=estado.toLowerCase().includes('pendiente')?'Creados':estado;return key>=a&&key<=b&&selected.includes(st);});
+        overlay.remove();_imprimirInformePresupuestos(data,a,b);
+    };
+}
+function _imprimirInformePresupuestos(rows,desde,hasta){
+    const win=window.open('','_blank');if(!win){mostrarMensaje('Permití las ventanas emergentes para generar el informe.','error');return;}
+    const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const money=n=>Number(n||0).toLocaleString('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0});
+    const conteo={};const sumas={};rows.forEach(r=>{const e=_estadoSeguimientoInforme(r);conteo[e]=(conteo[e]||0)+1;sumas[e]=(sumas[e]||0)+Number(r.total||0);});
+    const total=rows.reduce((a,r)=>a+Number(r.total||0),0);
+    const generado=_fmtFechaHoraInforme(new Date().toISOString());
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Informe de presupuestos</title><style>
+      body{font:12px Arial;color:#172033;margin:22px}h1{color:#17365d;margin:0 0 5px}
+      .muted{color:#64748b}.resumen{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}
+      .tag{padding:5px 9px;border-radius:7px;background:#eef2f7;font-weight:bold}
+      table{width:100%;border-collapse:collapse;margin-top:14px}
+      th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;vertical-align:top}
+      th{background:#eaf0f8}.tot{font-size:16px;font-weight:bold;margin-top:18px}
+      .estado{font-weight:bold}.fecha{white-space:nowrap}
+      @media print{button{display:none}}
+    </style></head><body>
+      <h1>SUPPORT FITNESS — INFORME DE PRESUPUESTOS</h1>
+      <div class="muted">Período: ${esc(fmtFechaPresupuesto(desde))} al ${esc(fmtFechaPresupuesto(hasta))} · Generado: ${esc(generado)}</div>
+      <div class="resumen">${Object.entries(conteo).map(([k,v])=>`<span class="tag">${esc(k)}: ${v} · ${money(sumas[k])}</span>`).join('')}</div>
+      <table><thead><tr><th>Gimnasio</th><th>CUIT</th><th>Fecha del presupuesto</th><th>Importe</th><th>Seguimiento</th><th>Fecha y hora del movimiento</th></tr></thead>
+      <tbody>${rows.map(r=>`<tr>
+        <td>${esc(r.cliente)}</td><td>${esc(r.cuit||'—')}</td>
+        <td class="fecha">${esc(fmtFechaPresupuesto(r.fecha))}</td>
+        <td>${money(r.total)}</td>
+        <td class="estado">${esc(_estadoSeguimientoInforme(r))}</td>
+        <td class="fecha">${esc(_fmtFechaHoraInforme(_fechaMovimientoInforme(r)))}</td>
+      </tr>`).join('')}</tbody></table>
+      <div class="tot">Total presupuestado: ${money(total)}</div>
+      <p class="muted">“Enviado · Sin respuesta” indica que se registró el envío, pero no hay una aprobación registrada en el sistema.</p>
+      <script>window.onload=()=>window.print();</script></body></html>`);win.document.close();
+}
+window.cambiarOrdenHistorialPresupuestos=cambiarOrdenHistorialPresupuestos;
+window.abrirInformePresupuestos=abrirInformePresupuestos;
+window.editarPresupuestoEmitido=editarPresupuestoEmitido;
+window.cancelarPresupuestoEmitido=cancelarPresupuestoEmitido;
+
+async function abrirPDFPresupuestoEmitido(id, driveUrl) {
+    document.getElementById('_visor-pdf-presupuesto')?.remove();
+    const overlay=document.createElement('div');
+    overlay.id='_visor-pdf-presupuesto';
+    overlay.style.cssText='position:fixed;inset:0;z-index:100005;background:rgba(2,6,23,.88);display:flex;flex-direction:column;padding:12px;box-sizing:border-box;';
+    overlay.innerHTML=`<div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:5px 0 10px;">
+      <button id="_ppto-pdf-drive" style="padding:9px 13px;border:1px solid #475569;border-radius:9px;background:#1e293b;color:#fff;font-weight:800;">Drive ↗</button>
+      <button id="_ppto-pdf-download" style="padding:9px 13px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-weight:800;">↓ Descargar</button>
+      <button id="_ppto-pdf-print" style="padding:9px 13px;border:0;border-radius:9px;background:#475569;color:#fff;font-weight:800;">Imprimir</button>
+      <button id="_ppto-pdf-close" style="padding:9px 13px;border:0;border-radius:9px;background:#dc2626;color:#fff;font-weight:900;">✕ Cerrar</button>
+    </div>
+    <div id="_ppto-pdf-status" style="color:#e2e8f0;text-align:center;padding:12px;">Cargando presupuesto...</div>
+    <iframe id="_ppto-pdf-frame" title="Vista previa del presupuesto" style="display:none;flex:1;width:100%;min-height:0;border:0;border-radius:8px;background:#fff;"></iframe>`;
+    document.body.appendChild(overlay);
+    let objectUrl='';
+    const close=()=>{overlay.remove();if(objectUrl)URL.revokeObjectURL(objectUrl);};
+    overlay.querySelector('#_ppto-pdf-close').onclick=close;
+    overlay.querySelector('#_ppto-pdf-drive').onclick=()=>{if(driveUrl)window.open(driveUrl,'_blank','noopener');};
+    overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
+    try {
+      const result=await llamarAPI({accion:'obtenerPDFPresupuestoEmitido',payload:{id}});
+      if(!result || !result.base64) throw new Error(result?.error||'El servidor no devolvió el PDF.');
+      const raw=atob(result.base64), bytes=new Uint8Array(raw.length);
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      objectUrl=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+      const frame=overlay.querySelector('#_ppto-pdf-frame');
+      frame.src=objectUrl; frame.style.display='block';
+      overlay.querySelector('#_ppto-pdf-status').style.display='none';
+      overlay.querySelector('#_ppto-pdf-download').onclick=()=>{
+        const a=document.createElement('a');a.href=objectUrl;a.download=result.nombre||`Presupuesto_${id}.pdf`;document.body.appendChild(a);a.click();a.remove();
+      };
+      overlay.querySelector('#_ppto-pdf-print').onclick=()=>{
+        try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+        catch(e) { window.open(objectUrl,'_blank'); }
+      };
+    } catch(e) {
+      overlay.querySelector('#_ppto-pdf-status').textContent='No se pudo cargar el PDF: '+(e.message||e);
+      overlay.querySelector('#_ppto-pdf-download').style.display='none';
+      overlay.querySelector('#_ppto-pdf-print').style.display='none';
+    }
+}
+
+async function actualizarEstadoPresupuestoEmitidoUI(id, estado, estadoPago) {
+    if (estado === 'Facturado') { abrirModalFacturaPresupuestoEmitido(id); return; }
+    await _guardarEstadoPresupuestoEmitido(id, estado, estadoPago, null);
+}
+async function _guardarEstadoPresupuestoEmitido(id, estado, estadoPago, factura) {
+    try {
+        mostrarMensaje('Actualizando estado del presupuesto...', 'cargando');
+        const payload={ id, estado:estado||'', estadoPago:estadoPago||'' };
+        if (factura) { payload.tipoFactura=factura.tipo; payload.numeroFactura=factura.numero; }
+        const result = await llamarAPI({ accion:'actualizarEstadoPresupuestoEmitido', payload });
+        if (result && result.ok === false) throw new Error(result.error || result.mensaje || 'No se pudo actualizar.');
+        mostrarMensaje(result?.mensaje || '✅ Estado actualizado.', 'exito');
+        await cargarHistorialPresupuestosEmitidos();
+    } catch(e) {
+        mostrarMensaje('❌ ' + (e.message || e), 'error');
+        await cargarHistorialPresupuestosEmitidos();
+    }
+}
+function abrirModalFacturaPresupuestoEmitido(id) {
+    document.getElementById('_modal-factura-presupuesto')?.remove();
+    const modal=document.createElement('div'); modal.id='_modal-factura-presupuesto';
+    modal.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:18px;';
+    modal.innerHTML=`<section style="width:100%;max-width:440px;background:var(--inf-card,#1e293b);color:var(--inf-text,#f8fafc);border:1px solid var(--inf-border,#475569);border-radius:16px;padding:22px;box-shadow:0 18px 55px #0008;">
+      <h3 style="margin:0 0 7px;font-size:18px;">🧾 Confirmar facturación</h3>
+      <p style="margin:0 0 16px;color:var(--inf-muted);font-size:12px;line-height:1.5;">Se verificará la factura en Base ARCA por CUIT, importe, tipo y número. Si no coincide, el presupuesto seguirá aprobado.</p>
+      <label style="display:block;font-size:12px;font-weight:800;margin-bottom:6px;">Tipo de factura</label>
+      <select id="_ppto-tipo-factura" style="width:100%;padding:11px;border-radius:9px;background:var(--inf-input,var(--inf-bg,#111827));color:var(--inf-text);border:1px solid var(--inf-border);margin-bottom:13px;"><option value="A">Factura A</option><option value="B" selected>Factura B</option><option value="C">Factura C</option></select>
+      <label style="display:block;font-size:12px;font-weight:800;margin-bottom:6px;">Número de factura</label>
+      <input id="_ppto-num-factura" type="text" placeholder="Últimos 4 dígitos (ej.: 1234)" style="width:100%;box-sizing:border-box;padding:11px;border-radius:9px;background:var(--inf-input,var(--inf-bg,#111827));color:var(--inf-text);border:1px solid var(--inf-border);margin-bottom:17px;">
+      <div style="display:flex;gap:9px;"><button type="button" onclick="document.getElementById('_modal-factura-presupuesto').remove()" style="flex:1;padding:11px;border-radius:9px;border:1px solid var(--inf-border);background:transparent;color:var(--inf-text);font-weight:800;">Cancelar</button><button type="button" onclick="confirmarFacturaPresupuestoEmitido('${id}')" style="flex:1;padding:11px;border:0;border-radius:9px;background:#16834b;color:white;font-weight:900;">Verificar y facturar</button></div>
+    </section>`;
+    modal.addEventListener('click',e=>{if(e.target===modal)modal.remove();}); document.body.appendChild(modal);
+    document.getElementById('_ppto-num-factura')?.focus();
+}
+async function confirmarFacturaPresupuestoEmitido(id) {
+    const tipo=document.getElementById('_ppto-tipo-factura')?.value||'B';
+    const numero=(document.getElementById('_ppto-num-factura')?.value||'').trim();
+    if(numero.replace(/\D/g,'').length!==4){mostrarMensaje('Ingresá exactamente los últimos 4 dígitos de la factura.','error');return;}
+    document.getElementById('_modal-factura-presupuesto')?.remove();
+    await _guardarEstadoPresupuestoEmitido(id,'Facturado','',{tipo,numero});
+}
+function _abrirModalDestinatariosPresupuesto({cliente, correos, cuit, link, modoFactura=false, id=null, estadoActual=""}) {
+    document.getElementById('_modal-mail-presupuesto')?.remove();
+    const overlay = document.createElement('div');
+    overlay.id = '_modal-mail-presupuesto';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:100001;background:rgba(2,6,23,.76);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:18px;';
+    const safe = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const lista = Array.isArray(correos) ? correos : [];
+    overlay.innerHTML = `
+      <section role="dialog" aria-modal="true" aria-labelledby="_mail-ppto-title" style="width:100%;max-width:540px;background:var(--inf-card,#1e293b);color:var(--inf-text,#f8fafc);border:1px solid var(--inf-border,#475569);border-radius:18px;padding:22px;box-shadow:0 22px 70px #0009;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+          <h3 id="_mail-ppto-title" style="margin:0;font-size:19px;font-weight:900;">✉ Preparar correo</h3>
+          <button type="button" id="_mail-ppto-close" aria-label="Cerrar" style="border:0;background:transparent;color:var(--inf-muted,#94a3b8);font-size:24px;cursor:pointer;">×</button>
+        </div>
+        <p style="margin:0 0 16px;color:var(--inf-muted,#94a3b8);font-size:13px;line-height:1.5;">Elegí o corregí los destinatarios. Se abrirá Gmail con la cuenta empresarial y el mensaje listo para revisar y enviar.</p>
+        <label for="_mail-ppto-to" style="display:block;font-size:12px;font-weight:800;margin-bottom:7px;">Para</label>
+        <textarea id="_mail-ppto-to" rows="3" placeholder="correo@cliente.com, otro@cliente.com" style="width:100%;box-sizing:border-box;resize:vertical;min-height:76px;padding:12px;border-radius:10px;background:var(--inf-input,var(--inf-bg,#111827));color:var(--inf-text,#f8fafc);border:1px solid var(--inf-border,#475569);font:inherit;font-size:13px;line-height:1.5;">${safe(lista.join(', '))}</textarea>
+        <div style="display:flex;align-items:flex-start;gap:9px;margin:12px 0 18px;color:var(--inf-muted,#94a3b8);font-size:12px;line-height:1.45;">
+          <input id="_mail-ppto-save" type="checkbox" style="margin-top:2px;accent-color:#2563eb;">
+          <label for="_mail-ppto-save">Guardar estos correos en la ficha del cliente para próximas veces (si corresponde).</label>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button type="button" id="_mail-ppto-cancel" style="flex:1;min-width:110px;padding:12px;border-radius:10px;border:1px solid var(--inf-border,#475569);background:transparent;color:var(--inf-text,#f8fafc);font-weight:800;cursor:pointer;">Cancelar</button>
+          <button type="button" id="_mail-ppto-open" style="flex:2;min-width:180px;padding:12px;border:0;border-radius:10px;background:#1d4ed8;color:white;font-weight:900;cursor:pointer;">Abrir Gmail ↗</button>
+        </div>
+        <div style="margin-top:12px;font-size:11px;color:var(--inf-muted,#94a3b8);">Asunto: Presupuesto Support Fitness – ${safe(cliente)}</div>
+      </section>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('#_mail-ppto-close').onclick = close;
+    overlay.querySelector('#_mail-ppto-cancel').onclick = close;
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    overlay.querySelector('#_mail-ppto-open').onclick = async () => {
+        const raw = overlay.querySelector('#_mail-ppto-to').value;
+        const encontrados = raw.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/gi) || [];
+        const destinatarios = [...new Set(encontrados.map(x => x.toLowerCase()))];
+        if (!destinatarios.length) {
+            overlay.querySelector('#_mail-ppto-to').focus();
+            mostrarMensaje('Ingresá al menos una dirección de correo válida.', 'error');
+            return;
+        }
+        const guardar = overlay.querySelector('#_mail-ppto-save').checked;
+        // Abrir una pestaña dentro del gesto del usuario evita bloqueos del navegador
+        // cuando antes de abrir Gmail hay que guardar los destinatarios en Sheets.
+        const gmailWindow = window.open('about:blank', '_blank');
+        const boton = overlay.querySelector('#_mail-ppto-open');
+        boton.disabled = true;
+        boton.textContent = guardar ? 'Guardando y abriendo…' : 'Abriendo Gmail…';
+        if (guardar) {
+            try {
+                const guardado = await llamarAPI({accion:'guardarCorreoClientePresupuesto',payload:{cliente,cuit,correo:destinatarios.join(',')}});
+                if (guardado && guardado.ok === false) throw new Error(guardado.error || guardado.mensaje || 'No se pudieron guardar los correos.');
+            } catch (e) {
+                boton.disabled = false;
+                boton.textContent = 'Abrir Gmail ↗';
+                mostrarMensaje('No se pudieron guardar los correos: ' + (e.message || e), 'error');
+                return;
+            }
+        }
+        const asunto = (modoFactura ? 'Factura correspondiente al presupuesto aprobado - ' : 'Presupuesto Support Fitness - ') + cliente;
+        // Mensaje de aprobación/facturación acordado para administración.
+        const cuerpo = modoFactura
+          ? 'Buenas tardes, Señores de administración.\n\nAdjunto la factura por el presupuesto aprobado, así como los datos de la cuenta para realizar la transferencia a la brevedad, con el fin de avanzar en las reparaciones.\n\nLas reparaciones quedarán confirmadas una vez se envíe el comprobante de pago de la factura correspondiente.\n\nPor favor confirmar recepción.\n\n' + (link || '')
+          : 'Buenas tardes,\n\nAdjuntamos el presupuesto solicitado para los trabajos y repuestos detallados. Quedamos a la espera de su confirmación.\n\nPuede consultar el PDF desde el siguiente enlace:\n' + (link || '');
+        const url = _urlGmail(destinatarios.join(','), asunto, cuerpo);
+        if (gmailWindow) { gmailWindow.location.href = url; }
+        else { window.open(url, '_blank', 'noopener'); }
+        // Gmail no informa al sitio si el usuario finalmente pulsó Enviar.
+        // Se ofrece confirmar el envío al regresar, para no marcarlo antes de tiempo.
+        boton.disabled = false;
+        boton.textContent = '✓ Confirmar que ya envié el correo';
+        boton.onclick = async () => {
+            if (!id || modoFactura || String(estadoActual).toLowerCase()==='enviado') { close(); mostrarMensaje('Correo preparado. El estado comercial se mantiene sin cambios.','exito'); return; }
+            const confirmar = await modalConfirmar({
+                titulo: '¿Correo enviado?',
+                mensaje: 'Gmail se abrió para que revises y envíes el mensaje. ¿Confirmás que ya lo enviaste?',
+                icono: '✉️',
+                color: '#16a34a',
+                btnOk: 'Sí, confirmar envío',
+                btnCancel: 'Todavía no'
+            });
+            if (!confirmar) return;
+            close();
+            await _guardarEstadoPresupuestoEmitido(id, 'Enviado', '', null);
+        };
+        boton.dataset.mailOpened = '1';
+    };
+    overlay.querySelector('#_mail-ppto-to').focus();
+}
+
+async function prepararMailPresupuestoEmitido(id) {
+    const row=(window._historialPresupuestosEmitidosRows||[]).find(r=>String(r.id)===String(id));
+    if(!row){mostrarMensaje('No se encontró el presupuesto en el historial. Actualizá la lista.','error');return;}
+    const encontrados=String(row.correo||'').match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/gi)||[];
+    const correos=[...new Set(encontrados.map(x=>x.toLowerCase()))];
+    _abrirModalDestinatariosPresupuesto({cliente:row.cliente||'Gimnasio',correos,cuit:row.cuit||'',link:row.url||'',id,estadoActual:row.estado||''});
+}
+async function prepararMailFacturaPresupuestoEmitido(id){
+    const row=(window._historialPresupuestosEmitidosRows||[]).find(r=>String(r.id)===String(id));
+    if(!row){mostrarMensaje('No se encontró el presupuesto.','error');return;}
+    const correos=String(row.correo||'').match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/gi)||[];
+    _abrirModalDestinatariosPresupuesto({cliente:row.cliente||'Gimnasio',correos:[...new Set(correos.map(x=>x.toLowerCase()))],cuit:row.cuit||'',link:row.url||'',modoFactura:true,id,estadoActual:row.estado||''});
+}
+
+window.actualizarEstadoPresupuestoEmitidoUI = actualizarEstadoPresupuestoEmitidoUI;
+window.abrirModalFacturaPresupuestoEmitido = abrirModalFacturaPresupuestoEmitido;
+window.confirmarFacturaPresupuestoEmitido = confirmarFacturaPresupuestoEmitido;
+window.prepararMailPresupuestoEmitido = prepararMailPresupuestoEmitido;
+window.prepararMailFacturaPresupuestoEmitido = prepararMailFacturaPresupuestoEmitido;
+window.cargarHistorialPresupuestosEmitidos = cargarHistorialPresupuestosEmitidos;
 
 // ════════════════════════════════════════════════════════════════
-//  📄 GENERAR PDF — usa Plantilla_Presupuesto en Google Sheets
-//  Flujo: datos → backend escribe en la plantilla → exporta PDF
-//  → descarga directa en el navegador → registra en Presupuestos_Emitidos
+//  PDF de presupuesto: el backend genera un documento autónomo.
+//  No depende de Plantilla_Presupuesto ni de la hoja de reparaciones.
 // ════════════════════════════════════════════════════════════════
 
 function abrirVistaPresupuesto(id, btnEl) {
@@ -1272,6 +1777,7 @@ function abrirVistaPresupuesto(id, btnEl) {
 
     // ── Payload para el backend ──────────────────────────────────
     const payload = {
+        id:      String(doc.id || id || ''),
         cliente: doc.cliente  || '',
         cuit:    doc.cuit     || '',
         fecha:   fechaLimpia,
@@ -1282,13 +1788,14 @@ function abrirVistaPresupuesto(id, btnEl) {
             tipo:       m.tipo      || '',
             cant:       Number(m.cant)   || 1,
             precio:     Number(m.precio) || 0,
+            iva:        m.iva === 'sin' ? 'sin' : 'con',
             metros:     m.metros     || '',
             terminales: m.terminales || ''
         }))  
     };
 
     // ── Llamar al backend ────────────────────────────────────────
-    mostrarMensaje('⏳ Generando PDF desde la plantilla... puede tardar unos segundos.', 'cargando');
+    mostrarMensaje('⏳ Generando el PDF del presupuesto... puede tardar unos segundos.', 'cargando');
 
     llamarAPI({ accion: 'actualizarPlantillaYExportarPDF', payload })
         .then(result => {
@@ -1347,16 +1854,18 @@ function _urlGmail(to, subject, body) {
         .replace(/\([^)]*\)/g, '')
         .split(/[,;\/\s]+/)
         .map(e => e.trim())
-        .filter(e => e.indexOf('@') > 0)
+        .filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+        .filter((e, i, a) => a.indexOf(e) === i)
         .join(',');
 
-    // Formato mailto: Gmail lo abre en su interfaz normal (bandeja + ventana flotante)
-    const mailto = 'mailto:' + limpios
-        + '?subject=' + encodeURIComponent(subject)
-        + '&body='    + encodeURIComponent(String(body).replace(/\n/g, '\r\n'));
-
-    return 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(SF_GMAIL_CUENTA)
-        + '&extsrc=mailto&url=' + encodeURIComponent(mailto);
+    // Abrir directamente el redactor de Gmail, seleccionando la cuenta empresarial.
+    // Gmail conserva su firma automática configurada en esa cuenta.
+    const base = 'https://mail.google.com/mail/u/0/?authuser=' + encodeURIComponent(SF_GMAIL_CUENTA);
+    return base
+        + '&view=cm&fs=1'
+        + '&to=' + encodeURIComponent(limpios)
+        + '&su=' + encodeURIComponent(String(subject || ''))
+        + '&body=' + encodeURIComponent(String(body || '').replace(/\n/g, '\r\n'));
 }
 
 const _FIRMA = [
@@ -1542,7 +2051,13 @@ function editarDocumento(id) {
     }
     
     document.getElementById('lista-maquinas-dom').innerHTML = '';
-    doc.items.forEach(m => agregarItem(m.tipo, m.desc, m.cant, m.precio, m.metros, m.terminales));
+    doc.items.forEach(m => {
+        agregarItem(m.tipo, m.desc, m.cant, m.precio, m.metros, m.terminales);
+        const ultimo = document.querySelector('#lista-maquinas-dom .maquina-item:last-child');
+        const selIva = ultimo?.querySelector('.maq-iva-modo');
+        if (selIva) selIva.value = m.iva === 'sin' ? 'sin' : 'con';
+    });
+    if (typeof calcularTotal === 'function') calcularTotal();
     // RESTAURAMOS EL TOTAL ORIGINAL POR SI HABÍA SIDO MODIFICADO A MANO
     document.getElementById('input-total-manual').value = doc.total;
     switchTab('crear');
@@ -1566,7 +2081,7 @@ function modalConfirmar({ titulo = '¿Confirmar acción?', mensaje = '', btnOk =
             overlay = document.createElement('div');
             overlay.id = '_modal-confirmar-custom';
             overlay.style.cssText = `
-                display:none; position:fixed; inset:0; z-index:99999;
+                display:none; position:fixed; inset:0; z-index:100020;
                 background:rgba(0,0,0,0.55); align-items:center; justify-content:center;
                 padding:20px; backdrop-filter:blur(3px); animation:fadeIn 0.15s ease;`;
             overlay.innerHTML = `
@@ -1607,6 +2122,7 @@ function modalConfirmar({ titulo = '¿Confirmar acción?', mensaje = '', btnOk =
         btnOkEl.style.color      = 'white';
         document.getElementById('_mc-titulo').style.color = color;
 
+        overlay.style.zIndex = '100020';
         overlay.style.display = 'flex';
         setTimeout(() => btnOkEl.focus(), 50);
 

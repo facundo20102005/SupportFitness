@@ -30,11 +30,21 @@
 
     // ── Sesión ──────────────────────────────────────────────────────────
     const SES_KEY = 'sf_session_token';
+    // El token tiene la forma v1.<datos>.<firma>. Acá solo se lee la fecha de vencimiento para no
+    // mostrar la pantalla si ya venció; la validación REAL (firma, rol, revocación) la hace el servidor.
+    function tokenVigente(t) {
+        try {
+            const p = String(t || '').split('.');
+            if (p.length !== 3 || p[0] !== 'v1') return false;
+            const d = JSON.parse(atob(p[1].replace(/-/g, '+').replace(/_/g, '/')));
+            return !!d && Date.now() < Number(d.e);
+        } catch (e) { return false; }
+    }
     const SES = {
         get:   () => sessionStorage.getItem(SES_KEY),
         set:   (t) => sessionStorage.setItem(SES_KEY, t),
-        clear: () => sessionStorage.removeItem(SES_KEY),
-        tiene: () => !!sessionStorage.getItem(SES_KEY),
+        clear: () => { sessionStorage.removeItem(SES_KEY); sessionStorage.removeItem('sf_admin_token'); sessionStorage.removeItem('sf_admin_rol'); sessionStorage.removeItem('sf_is_jefe'); },
+        tiene: () => tokenVigente(sessionStorage.getItem(SES_KEY)),
     };
     // Solo se publica como `Sesion` si nadie más lo definió (evita choques con nav.js)
     if (typeof window.Sesion === 'undefined') {
@@ -76,7 +86,7 @@
         'obtenerAbonosBD', 'obtenerDocumentosBD', 'obtenerRegistroHistorico',
         'obtenerReparacionesPendientes', 'obtenerHistorialAnual', 'obtenerCronogramaDesdeSheet',
         'obtenerDatosCalendarioWeb', 'obtenerTapizadosPendientes', 'obtenerPresupuestosArmados',
-        'obtenerStock', 'obtenerFacturaPDFDrive', 'verificarVersion', 'obtenerRevisionNotasCredito',
+        'obtenerStock', 'obtenerFacturaPDFDrive', 'verificarVersion', 'obtenerRevisionNotasCredito', 'obtenerCatalogoPresupuestos', 'obtenerClientesPresupuesto', 'obtenerPDFPresupuestoEmitido',
     ]);
 
     const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -106,6 +116,7 @@
             }
             if (result && result.status === 'success') return result.data;
             const err = new Error((result && result.message) || 'Error interno del servidor Google.');
+            err.codigo = (result && result.code) || '';
             err.reintentable = false;   // error lógico del backend: repetirlo no ayuda
             throw err;
         } catch (e) {
@@ -126,7 +137,14 @@
         const url = getApiUrl();
         if (!url) throw new Error('Falta API_URL (revisá que inf-config.js cargue primero).');
 
-        const cuerpo = JSON.stringify(accionObj);
+        // Se adjunta el token de sesión a toda llamada, salvo al login. El servidor decide si la
+        // acción lo exige (las acciones públicas lo ignoran).
+        let objEnvio = accionObj;
+        const tokenSes = SES.get();
+        if (accionObj && accionObj.accion !== 'verificarPassword' && tokenSes) {
+            objEnvio = Object.assign({}, accionObj, { payload: Object.assign({}, accionObj.payload || {}, { tokenAdmin: tokenSes }) });
+        }
+        const cuerpo = JSON.stringify(objEnvio);
         const esLectura = ACCIONES_LECTURA.has(accionObj && accionObj.accion);
         const maxIntentos = esLectura ? 3 : 2;
         let ultimoError = null;
@@ -141,6 +159,13 @@
                 if (!esLectura && e.timeout) break;
                 if (intento < maxIntentos) await esperar(600 * intento);
             }
+        }
+        // Sesión vencida/revocada/inválida: se limpia todo lo administrativo y se pide la clave de nuevo.
+        if (ultimoError && /^AUTH_/.test(ultimoError.codigo || '')) {
+            SES.clear();
+            try { Object.keys(localStorage).filter((k) => k.indexOf(CACHE_PREFIX) === 0).forEach((k) => localStorage.removeItem(k)); } catch (e) {}
+            try { mostrarModalPass(); } catch (e) {}
+            throw new Error(ultimoError.message);
         }
         // Mantenemos el motivo real en vez de un mensaje genérico
         const msg = ultimoError && ultimoError.message ? ultimoError.message : 'desconocido';
@@ -199,15 +224,21 @@
                 if (okEl) okEl.style.display = 'block';
                 inputEl.style.borderColor = '#0f9d58';
 
-                SES.set(res.token ? res.token : 'legacy_auth');
+                // Token real emitido por Apps Script (firmado, 8 h): se usa en todas las operaciones.
+                const tokenAdmin = res.tokenAdmin || '';
+                if (!tokenAdmin) throw new Error('El servidor no devolvió un token administrativo válido.');
+                SES.set(tokenAdmin);
+                sessionStorage.setItem('sf_admin_token', tokenAdmin);
+                sessionStorage.setItem('sf_admin_rol', res.rol || (res.isJefe ? 'JEFE' : 'ADMIN'));
                 if (res.isJefe) sessionStorage.setItem('sf_is_jefe', 'true');
+                else sessionStorage.removeItem('sf_is_jefe');
 
                 // Arrancamos la carga YA; el modal se cierra mientras los datos viajan
                 cargarAppInformes();
                 setTimeout(ocultarModalPass, 500);
             } else {
                 loadingEl.style.display = 'none';
-                errorEl.innerText = '❌ Contraseña incorrecta';
+                errorEl.innerText = (res && res.bloqueado && res.error) ? '⛔ ' + res.error : '❌ Contraseña incorrecta';
                 errorEl.style.display = 'block';
                 inputEl.style.borderColor = '#d93025';
                 inputEl.style.animation = 'none';

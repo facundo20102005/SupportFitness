@@ -711,7 +711,7 @@ async function enviarMailRapidoAbono(orden, idMes) {
                 orden: orden,
                 mesAnio: idMes, 
                 gimnasio: gimnasioNombre,
-                correoCliente: "support_fitness@hotmail.com" // <-- CAMBIAR ACÁ por el correo real si lo tenés guardado en el abono
+                correoCliente: "serviciotecnico@support-fitness.com" // <-- CAMBIAR ACÁ por el correo real si lo tenés guardado en el abono
             } 
         })
         .then(respuesta => {

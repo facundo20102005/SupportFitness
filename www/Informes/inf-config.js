@@ -48,71 +48,8 @@ const PRECIOS_OFERTAS = {
     "Bancos Varios":           { precio:  5000,  moneda: "ARS" },
 };
 
-const PRECIOS_PRESUPUESTOS = {
-    "Visita técnica para instalación + Mano de Obra":                               { precio: 160000, moneda: "ARS" },
-    "Bateria Interna 6v 4Ah":                                                       { precio:  84600, moneda: "ARS" },
-    "Banda Cinta Importadas (Star Trac, Technogym, Uranium, Impulse, Precor)":      { precio:    625, moneda: "USD" },
-    "Cable Acero Importado Grueso con terminales":                                  { precio:     22, moneda: "USD" },
-    "Cable Acero Nacional Grueso con terminales":                                   { precio:     18, moneda: "USD" },
-    "Cable Acero Importado Fino con terminales":                                    { precio:     20, moneda: "USD" },
-    "Cable Acero Nacional Fino con terminales":                                     { precio:     15, moneda: "USD" },
-    "Litro de Lubricante":                                                          { precio:  92000, moneda: "ARS" },
-    "Banda de Cinta Nacional (Kip Machine, Olmo, Semikon)":                         { precio:    500, moneda: "USD" },
-    "Tabla de Cinta":                                                               { precio:    500, moneda: "USD" },
-    "Reparación Rodillos Delantero":                                                { precio: 235000, moneda: "ARS" },
-    "Reparación Rodillos Trasero":                                                  { precio: 205000, moneda: "ARS" },
-    "Correas de Motor":                                                             { precio: 149000, moneda: "ARS" },
-    "Reparación Placas MCB":                                                        { precio: 600000, moneda: "ARS" },
-    "Correa Motor Life Fitness":                                                    { precio: 178000, moneda: "ARS" },
-    "Reparación Generador (Bicicleta/Elíptico)":                                    { precio: 380000, moneda: "ARS" },
-    "Correas de tracción generador Bicicleta":                                                            { precio: 179000, moneda: "ARS" },
-    "Cadenas Spinner 112L pro (Bicicleta)":                                         { precio:     44, moneda: "USD" },
-    "Registro de doble acción":                                                     { precio:  42000, moneda: "ARS" },
-    "Mosquetones":                                                                  { precio:  15000, moneda: "ARS" },
-    "Correas Elíptico":                                                             { precio: 194000, moneda: "ARS" },
-};
-
-const PRECIOS_POR_CATEGORIA = {
-    "🔧 Mano de Obra": {
-        "Visita técnica para instalación + Mano de Obra": { precio: 160000, moneda: "ARS" },
-    },
-    "🎽 Cintas de Correr": {
-        "Banda Cinta Importadas (Star Trac, Technogym, Uranium, Impulse, Precor)": { precio: 625,    moneda: "USD" },
-        "Banda de Cinta Nacional (Kip Machine, Olmo, Semikon)":                    { precio: 500,    moneda: "USD" },
-        "Tabla de Cinta":                                                           { precio: 500,    moneda: "USD" },
-        "Reparación Rodillos Delantero":                                            { precio: 235000, moneda: "ARS" },
-        "Reparación Rodillos Trasero":                                              { precio: 205000, moneda: "ARS" },
-    },
-    "🔌 Cables de Acero": {
-        "Cable Acero Imp. Grueso c/ terminales": { precio: 22, moneda: "USD" },
-        "Cable Acero Nac. Grueso c/ terminales": { precio: 18, moneda: "USD" },
-        "Cable Acero Imp. Fino c/ terminales":   { precio: 20, moneda: "USD" },
-        "Cable Acero Nac. Fino c/ terminales":   { precio: 15, moneda: "USD" },
-    },
-    "⚙️ Correas": {
-        "Correas de Motor":          { precio: 149000, moneda: "ARS" },
-        "Correa Motor Life Fitness": { precio: 178000, moneda: "ARS" },
-        "Correas de tracción generador Bicicleta":              { precio: 179000, moneda: "ARS" },
-        "Correas Elíptico":          { precio: 194000, moneda: "ARS" },
-    },
-    "🔬 Electrónica": {
-        "Reparación Placas MCB":                { precio: 600000, moneda: "ARS" },
-        "Reparación Generador (Bici/Elíptico)": { precio: 380000, moneda: "ARS" },
-        "Bateria Interna 6v 4Ah":               { precio:  84600, moneda: "ARS" },
-    },
-    "🧴 Consumibles": {
-        "Litro de Lubricante":                  { precio:  92000, moneda: "ARS" },
-        "Mosquetones":                          { precio:  15000, moneda: "ARS" },
-        "Registro de doble acción":             { precio:  42000, moneda: "ARS" },
-        "Cadenas Spinner 112L pro (Bicicleta)": { precio:     44, moneda: "USD" },
-    },
-    "🪡 Tapizados": {
-        "Tapizado Chico (asiento/apoyo pequeño)":     { precio:  52500, moneda: "ARS" },
-        "Tapizado Mediano (asiento/respaldo mediano)": { precio:  75000, moneda: "ARS" },
-        "Tapizado Grande (respaldo grande)":           { precio:  97500, moneda: "ARS" },
-        "Rodillos de apoya piernas/brazos":            { precio:  52500, moneda: "ARS" },
-    },
-};
+let PRECIOS_PRESUPUESTOS = {};
+let PRECIOS_POR_CATEGORIA = {};
 
 // ── ESTADO GLOBAL DE LA APP ─────────────────────────────────────
 // Variables de estado que comparten múltiples módulos.
@@ -121,6 +58,7 @@ window.listaAbonosBase        = [];
 window.documentosGuardados    = [];
 window.globalGymsOfertas      = [];
 window.globalGymsPresupuestos = [];
+window._clientesPresupuestoCache = [];
 window.modoApp                = 'ofertas';   // 'ofertas' | 'presupuestos'
 window.tabActivo              = 'crear';     // 'crear' | 'creados' | 'reparaciones'
 window.idEditando             = null;

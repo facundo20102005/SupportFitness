@@ -22,12 +22,12 @@
         Versión actual: v7 (19/05/2025)
     -->
     <!-- ORDEN ESTRICTO DE CARGA -->
-    <script src="inf-config.js?v=18" defer></script>
-    <script src="inf-api.js?v=18" defer></script>
-    <script src="inf-abonos.js?v=18" defer></script>
-    <script src="inf-docs.js?v=18" defer></script>
-    <script src="inf-reparaciones.js?v=18" defer></script>
-    <script src="inf-ui.js?v=18" defer></script>
+    <script src="inf-config.js?v=20" defer></script>
+    <script src="inf-api.js?v=20" defer></script>
+    <script src="inf-abonos.js?v=20" defer></script>
+    <script src="inf-docs.js?v=32" defer></script>
+    <script src="inf-reparaciones.js?v=20" defer></script>
+    <script src="inf-ui.js?v=28" defer></script>
     <script src="inf-clientes.js?v=1" defer></script>
     <script src="inf-impagas.js?v=1" defer></script>
     <script src="inf-herramientas.js?v=1" defer></script>
@@ -779,7 +779,13 @@
             justify-content: center;
         }
         #modal-img-preview.open { display: flex; }
-        #modal-img-preview img { max-width: 95vw; max-height: 90vh; border-radius: 8px; }
+        #modal-img-preview img { max-width: 95vw; max-height: 90vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
+        /* Miniaturas de fotos: nunca expanden el formulario ni fuerzan scroll horizontal. */
+        .foto-preview-thumb { position:relative; display:inline-flex; width:clamp(104px, 22vw, 168px); height:112px; flex:0 0 auto; overflow:hidden; border:1px solid var(--inf-border); border-radius:10px; background:var(--inf-card); }
+        .foto-preview-thumb img { display:block; width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; background:#0b1220; }
+        .foto-preview-thumb .foto-remove { position:absolute; top:5px; right:5px; width:25px; height:25px; border:0; border-radius:50%; background:#dc2626; color:#fff; font-weight:900; cursor:pointer; box-shadow:0 2px 8px #0005; }
+        #modal-img-preview { padding:48px 16px 18px; box-sizing:border-box; cursor:zoom-out; }
+        #modal-img-preview-src { cursor:default; }
         #modal-img-preview-close {
             position: fixed; top: 16px; right: 20px;
             font-size: 36px; color: white; cursor: pointer;
@@ -1019,7 +1025,76 @@
         .btn-clientes-abrir { width:100%; margin:-4px 0 16px; padding:12px; border-radius:14px; cursor:pointer; font-weight:800; font-size:13px; font-family:inherit; display:flex; align-items:center; justify-content:center; gap:8px; background:var(--inf-card); color:var(--inf-azul); border:1px solid var(--inf-border); box-shadow:var(--inf-shadow); transition:transform .2s, background .2s; }
         .btn-clientes-abrir:hover { background:var(--inf-azul-lt); transform:translateY(-1px); }
         .btn-clientes-abrir:active { transform:scale(.98); }
-    </style>
+    
+        /* FIX FASE 3 — contraste consistente al cambiar el tema */
+        body.dark-mode {
+            --inf-muted: #a7b4c8;
+            color-scheme: dark;
+        }
+        body.dark-mode #sugerencias-gym,
+        body.dark-mode #sugerencias-gym .sugerencia-item,
+        body.dark-mode #sugerencias-gym .sugerencia-item span,
+        body.dark-mode #sugerencias-gym .sugerencia-item strong {
+            background-color: #1a1f2e !important;
+            color: #e2e8f0 !important;
+            opacity: 1 !important;
+            text-shadow: none !important;
+        }
+        #sugerencias-gym .sugerencia-item { color:#253247 !important; background:#ffffff !important; border-bottom:1px solid #e5eaf1 !important; opacity:1 !important; text-shadow:none !important; }
+        #sugerencias-gym .sugerencia-item:hover, #sugerencias-gym .sugerencia-item:focus { background:#eaf2ff !important; color:#174ea6 !important; }
+        body.dark-mode #sugerencias-gym .sugerencia-item,
+        body.dark-mode #sugerencias-gym .sugerencia-item span,
+        body.dark-mode #sugerencias-gym .sugerencia-item strong { color:#f1f5f9 !important; background:#1a1f2e !important; }
+        body.dark-mode #sugerencias-gym .sugerencia-item { border-bottom-color:rgba(226,232,240,.14) !important; }
+        body.dark-mode #sugerencias-gym .sugerencia-item:hover,
+        body.dark-mode #sugerencias-gym .sugerencia-item:focus { background:#26364f !important; color:#ffffff !important; }
+        body.dark-mode #sugerencias-gym .sugerencia-item:hover,
+        body.dark-mode #sugerencias-gym .sugerencia-item:focus {
+            background-color: #26364f !important;
+            color: #ffffff !important;
+        }
+        body.dark-mode #detalle-motivo-burbuja,
+        body.dark-mode #detalle-motivo-burbuja p,
+        body.dark-mode #detalle-motivo-burbuja span,
+        body.dark-mode #detalle-motivo-burbuja div,
+        body.dark-mode #detalle-motivo-burbuja li {
+            color: #dbe5f3 !important;
+        }
+        body.dark-mode #detalle-motivo-burbuja .muted,
+        body.dark-mode #detalle-motivo-burbuja small {
+            color: #a7b4c8 !important;
+        }
+        body.dark-mode .form-input,
+        body.dark-mode input.form-input,
+        body.dark-mode select.form-input,
+        body.dark-mode textarea.form-input {
+            background-color: #20283a !important;
+            color: #f1f5f9 !important;
+            border-color: #475569 !important;
+            caret-color: #ffffff;
+        }
+        body.dark-mode .form-input::placeholder { color: #a7b4c8 !important; opacity: 1; }
+        body.dark-mode select option {
+            background: #1a1f2e !important;
+            color: #e2e8f0 !important;
+        }
+        body.dark-mode .maquina-item,
+        body.dark-mode .inf-card {
+            color: #e2e8f0;
+        }
+        body.dark-mode .maquina-item label,
+        body.dark-mode .inf-card label,
+        body.dark-mode .maquina-item .form-label {
+            color: #cbd5e1 !important;
+        }
+        body, .inf-card, .maquina-item, #sugerencias-gym, .sugerencia-item, #detalle-motivo-burbuja {
+            transition: color .18s ease, background-color .18s ease, border-color .18s ease;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            body, body * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+        }
+
+</style>
 </head>
 <body>
 
@@ -1078,6 +1153,7 @@
             <div class="sub-tabs">
                 <button id="tab-crear"   class="sub-tab activo" onclick="switchTab('crear')">✏️ Crear Nuevo</button>
                 <button id="tab-creados" class="sub-tab" onclick="switchTab('creados')">📁 Ver Guardados</button>
+                <button id="tab-historial-presupuestos" class="sub-tab" onclick="switchTab('historial-presupuestos')" style="display:none;">🗂️ Historial de Presupuestos</button>
             </div>
 
             <!-- ══ CREAR ══ -->
@@ -1098,6 +1174,9 @@
                             <span style="font-weight:900; font-size:14px;" id="burbuja-titulo">📋 Lista de Precios</span>
                             <span id="burbuja-dolar-label" style="font-size:12px; opacity:0.85;">💱 USD: $...</span>
                         </div>
+                        <div style="display:flex;justify-content:flex-end;padding:7px 10px;border-bottom:1px solid var(--inf-border);">
+                            <button id="btn-actualizar-precios" type="button" onclick="actualizarListaPreciosUI()" style="border:1px solid var(--inf-border);border-radius:8px;padding:7px 11px;background:var(--inf-card);color:var(--inf-text);font-weight:800;cursor:pointer;">↻ Actualizar lista</button>
+                        </div>
                         <div id="burbuja-precios-contenido" style="max-height:280px; overflow-y:auto;"></div>
                     </div>
 
@@ -1107,7 +1186,7 @@
                             <label class="form-label" id="label-gym">Gimnasio / Cliente *</label>
                             <input class="form-input" type="text" id="input-gym" autocomplete="off"
                                    placeholder="Buscá o escribí el nombre..."
-                                   oninput="filtrarGimnasiosPersonalizado()">
+                                   oninput="filtrarGimnasiosPersonalizado()" onchange="_autocompletarDatosClientePresupuesto(this.value)" onblur="setTimeout(() => _autocompletarDatosClientePresupuesto(this.value), 120)">
                             <div id="sugerencias-gym"></div>
                             <div id="contenedor-burbujas-fecha"></div>
                             <div id="detalle-motivo-burbuja"></div>
@@ -1170,18 +1249,8 @@
                     💾 Guardar Documento
                 </button>
 
-                <!-- FIX 3: Botón Vincular ARCA desde Presupuestar -->
-                <button id="btn-vincular-arca-presup" onclick="vincularARCADesdePresupuestar()"
-                        style="width:100%; margin-top:8px; padding:13px; font-size:14px; font-weight:900;
-                               background:rgba(139,92,246,0.12); color:#a78bfa;
-                               border:1.5px solid rgba(139,92,246,0.35); border-radius:12px;
-                               cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;
-                               transition:all 0.2s;"
-                        title="Sincroniza facturas ARCA con los presupuestos para marcar cuáles ya están facturados">
-                    🔗 Vincular ARCA — marcar facturas en presupuestos
-                </button>
-
-                <!-- Acceso rápido post-guardado -->
+                <!-- Se quitó el acceso a Vincular ARCA de la creación de presupuestos. -->
+<!-- Acceso rápido post-guardado -->
                 <div id="acceso-rapido-pdf" style="display:none; margin-top:10px; padding:14px; background:var(--inf-verde-lt);
                      border-radius:12px; border:1px solid rgba(15,157,88,0.3); animation:scaleIn 0.3s ease;">
                     <div style="font-size:13px; font-weight:800; color:var(--inf-verde); margin-bottom:10px;">
@@ -1208,6 +1277,45 @@
                         </button>
                     </div>
                 </div>
+            </div>
+
+            <!-- ══ HISTORIAL DE PRESUPUESTOS (PESTAÑA INDEPENDIENTE) ══ -->
+            <div id="seccion-historial-presupuestos" style="display:none;">
+                <section id="historial-presupuestos-emitidos" style="display:block; margin-top:0; background:var(--inf-card); border:1px solid var(--inf-border); border-radius:16px; padding:16px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+                        <div>
+                            <h3 style="margin:0; color:var(--inf-text); font-size:16px; font-weight:900;">🗂️ Historial de presupuestos emitidos</h3>
+                            <p style="margin:4px 0 0; color:var(--inf-muted); font-size:12px;">Ordenados por fecha, con acceso al PDF guardado en Drive</p>
+                        </div>
+                        <button type="button" onclick="cargarHistorialPresupuestosEmitidos()" style="border:1px solid var(--inf-border); border-radius:9px; padding:8px 10px; background:var(--inf-card); color:var(--inf-azul); font-weight:800; cursor:pointer;">↻ Actualizar</button>
+                    </div>
+                    <div style="position:relative; margin:0 0 12px;">
+                        <span aria-hidden="true" style="position:absolute;left:13px;top:50%;transform:translateY(-50%);font-size:15px;pointer-events:none;">🔎</span>
+                        <input id="buscador-historial-presupuestos" type="search"
+                               placeholder="Buscar por gimnasio, CUIT, importe, fecha o estado..."
+                               oninput="filtrarHistorialPresupuestosEmitidos(this.value)"
+                               autocomplete="off" spellcheck="false"
+                               style="width:100%;box-sizing:border-box;padding:12px 42px 12px 40px;border:1.5px solid var(--inf-border);border-radius:11px;background:var(--inf-input,var(--inf-bg));color:var(--inf-text);font:inherit;font-size:14px;outline:none;transition:border-color .2s,box-shadow .2s;"
+                               onfocus="this.style.borderColor='var(--inf-azul)';this.style.boxShadow='0 0 0 3px rgba(26,115,232,.12)'"
+                               onblur="this.style.borderColor='var(--inf-border)';this.style.boxShadow='none'">
+                        <button type="button" aria-label="Limpiar búsqueda" title="Limpiar búsqueda"
+                                onclick="limpiarBusquedaHistorialPresupuestos()"
+                                style="position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--inf-muted);font-size:19px;cursor:pointer;padding:4px 7px;">×</button>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:0 0 10px;">
+                        <button type="button" onclick="cambiarOrdenHistorialPresupuestos()" id="btn-orden-historial-ppto" style="border:1px solid var(--inf-border);border-radius:9px;padding:8px 11px;background:var(--inf-card);color:var(--inf-text);font-weight:800;cursor:pointer;">↓ Más recientes primero</button>
+                        <button type="button" onclick="abrirInformePresupuestos()" style="border:1px solid #7c3aed;border-radius:9px;padding:8px 11px;background:#6d28d9;color:white;font-weight:900;cursor:pointer;">📊 Informe PDF</button>
+                    </div>
+                    <div id="filtros-estado-historial-presupuestos" class="ppto-status-tabs" role="tablist" aria-label="Filtrar presupuestos por estado">
+                        <button type="button" class="activo" data-estado-ppto="Todos" onclick="filtrarEstadoHistorialPresupuestos('Todos')">Todos</button>
+                        <button type="button" data-estado-ppto="Creados" onclick="filtrarEstadoHistorialPresupuestos('Creados')">Creados</button>
+                        <button type="button" data-estado-ppto="Enviado" onclick="filtrarEstadoHistorialPresupuestos('Enviado')">Enviados</button>
+                        <button type="button" data-estado-ppto="Aprobado" onclick="filtrarEstadoHistorialPresupuestos('Aprobado')">Aprobados</button>
+                        <button type="button" data-estado-ppto="Facturado" onclick="filtrarEstadoHistorialPresupuestos('Facturado')">Facturados</button>
+                    </div>
+                    <div id="contador-historial-presupuestos" style="font-size:11px;color:var(--inf-muted);margin:-4px 0 7px;"></div>
+                    <div id="lista-historial-presupuestos-emitidos"><div style="color:var(--inf-muted); font-size:13px; padding:10px 0;">Cargando historial...</div></div>
+                </section>
             </div>
 
             <!-- ══ GUARDADOS ══ -->

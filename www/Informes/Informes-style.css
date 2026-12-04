@@ -192,3 +192,148 @@ body {
     .item-presupuesto.final td:nth-of-type(4):before { content: "Total:"; }
 }
 /* .ul-nav, .bottom-nav-btn y .bnav-icon ya definidos en style.css — no duplicar */
+
+/* ── Accesibilidad de tema: contraste estable también durante el cambio ── */
+html.theme-switching *, body.theme-switching * {
+  transition: color .16s ease, background-color .16s ease, border-color .16s ease, box-shadow .16s ease !important;
+}
+body.dark-mode {
+  --inf-muted: #a6b3c7 !important;
+  --inf-sub: #c0cad8 !important;
+}
+body.dark-mode .form-label,
+body.dark-mode label,
+body.dark-mode .item-box label,
+body.dark-mode .form-field label,
+body.dark-mode .item-header,
+body.dark-mode .item-header h4,
+body.dark-mode .form-field small,
+body.dark-mode .form-field p {
+  color: #cbd5e1 !important;
+}
+body.dark-mode input,
+body.dark-mode select,
+body.dark-mode textarea,
+body.dark-mode .form-input,
+body.dark-mode .item-input,
+body.dark-mode .inp-factura {
+  color: #f1f5f9 !important;
+  background-color: #20283a !important;
+  border-color: #46536b !important;
+  caret-color: #93c5fd;
+}
+body.dark-mode input::placeholder,
+body.dark-mode textarea::placeholder {
+  color: #9aa9bf !important;
+  opacity: 1 !important;
+}
+body.dark-mode input:disabled,
+body.dark-mode select:disabled,
+body.dark-mode textarea:disabled {
+  color: #b8c3d3 !important;
+  -webkit-text-fill-color: #b8c3d3 !important;
+  opacity: 1 !important;
+}
+body.dark-mode .item-presupuesto,
+body.dark-mode .maquina-item,
+body.dark-mode .inf-card,
+body.dark-mode .card {
+  color: #e2e8f0;
+}
+body.dark-mode .item-detalle-dinamico td,
+body.dark-mode .tabla-presupuesto td {
+  color: #cbd5e1;
+  border-color: #3a465c;
+}
+body.dark-mode .tabla-presupuesto th {
+  color: #bfdbfe !important;
+  background: #26344c !important;
+  border-color: #46536b !important;
+}
+body.dark-mode button:not(.modo-tab):not(.sub-tab) {
+  text-shadow: none !important;
+}
+body.dark-mode .btn-quitar,
+body.dark-mode [style*="color:#4a5578"],
+body.dark-mode [style*="color: #4a5578"] {
+  color: #fda4af !important;
+}
+body:not(.dark-mode) {
+  --inf-muted: #667085;
+  --inf-sub: #475467;
+}
+body:not(.dark-mode) .form-label,
+body:not(.dark-mode) label { color: #344054; }
+body:not(.dark-mode) input::placeholder,
+body:not(.dark-mode) textarea::placeholder { color: #667085; opacity: 1; }
+
+/* Formulario de presupuesto: jerarquía visual de documento comercial */
+#seccion-crear .inf-card,
+#seccion-crear .card,
+#seccion-crear .form-card {
+  border: 1px solid var(--inf-border);
+  border-radius: 15px;
+  box-shadow: var(--inf-shadow);
+}
+#seccion-crear .form-label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+#seccion-crear .form-input,
+#seccion-crear input,
+#seccion-crear select {
+  min-height: 44px;
+  border-radius: 10px;
+}
+#seccion-crear .item-presupuesto,
+#seccion-crear .maquina-item {
+  border: 1px solid var(--inf-border);
+  border-radius: 13px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+#lista-historial-presupuestos-emitidos {
+  max-height: 440px;
+  overflow-y: auto;
+}
+#lista-historial-presupuestos-emitidos article {
+  padding: 13px 12px !important;
+  border-radius: 10px;
+}
+#lista-historial-presupuestos-emitidos article:hover {
+  background: rgba(26,115,232,.07);
+}
+
+.maq-iva-config{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--inf-border)}
+.maq-iva-config label{font-size:11px;font-weight:800;color:var(--inf-sub)}
+.maq-iva-config select{min-width:190px;padding:8px 10px;border-radius:8px;border:1px solid var(--inf-border);background:var(--inf-input,var(--inf-bg));color:var(--inf-text);font-weight:700}
+
+.ppto-status-tabs{display:flex;gap:7px;overflow-x:auto;padding:3px 0 12px;margin:0 0 4px;scrollbar-width:thin}
+.ppto-status-tabs button{flex:0 0 auto;border:1px solid var(--inf-border);border-radius:10px;padding:9px 13px;background:var(--inf-bg);color:var(--inf-sub);font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}
+.ppto-status-tabs button.activo{background:#1a73e8;color:#fff;border-color:#1a73e8;box-shadow:0 3px 10px #1a73e833}
+
+/* Sugerencias de componentes: flujo normal debajo del campo, sin superposición. */
+.maquina-item .maq-sugerencias:empty{display:none!important}
+.maquina-item .maq-sugerencias button{min-height:40px;}
+.maquina-item .maq-sugerencias button:hover{background:rgba(37,99,235,.14)!important}
+/* Historial: color semántico por estado, manteniendo el diseño de las tarjetas. */
+#lista-historial-presupuestos-emitidos article.ppto-estado-creado{border-left:4px solid #94a3b8;background:rgba(148,163,184,.07)}
+#lista-historial-presupuestos-emitidos article.ppto-estado-enviado{border-left:4px solid #3b82f6;background:rgba(59,130,246,.08)}
+#lista-historial-presupuestos-emitidos article.ppto-estado-aprobado{border-left:4px solid #22c55e;background:rgba(34,197,94,.08)}
+#lista-historial-presupuestos-emitidos article.ppto-estado-facturado{border-left:4px solid #a855f7;background:rgba(168,85,247,.09)}
+#lista-historial-presupuestos-emitidos article.ppto-estado-cancelado{border-left:4px solid #ef4444;background:rgba(239,68,68,.08)}
+#lista-historial-presupuestos-emitidos article{transition:background .15s,border-color .15s}
+
+/* Historial comercial de presupuestos: tarjetas y agrupación mensual */
+.ppto-month{border:1px solid var(--inf-border);border-radius:12px;margin:10px 0;background:var(--inf-card);overflow:hidden}
+.ppto-month>summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;font-weight:900;color:var(--inf-text);background:color-mix(in srgb,var(--inf-azul) 9%,var(--inf-card))}
+.ppto-month>summary::-webkit-details-marker{display:none}
+.ppto-month-list{padding:4px 9px 8px}.ppto-card{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:13px;margin:8px 0;border:1px solid var(--inf-border);border-left:4px solid #64748b;border-radius:11px;background:var(--inf-input,var(--inf-card));flex-wrap:wrap}
+.ppto-estado-creado{border-left-color:#94a3b8}.ppto-estado-enviado{border-left-color:#3b82f6}.ppto-estado-aprobado{border-left-color:#16a34a}.ppto-estado-facturado{border-left-color:#0d9488}.ppto-estado-cancelado{border-left-color:#ef4444}
+.ppto-main{min-width:220px;flex:1}.ppto-client{font-size:13px;font-weight:900;color:var(--inf-text);overflow-wrap:anywhere}.ppto-meta,.ppto-extra,.ppto-muted{font-size:11px;color:var(--inf-muted);margin-top:5px}.ppto-status{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.ppto-pill{display:inline-flex;padding:4px 8px;border-radius:20px;font-size:10px;font-weight:900;background:#334155;color:#e2e8f0}.ppto-pill-creado{background:#475569;color:white}.ppto-pill-enviado{background:#1d4ed8;color:white}.ppto-pill-aprobado{background:#15803d;color:white}.ppto-pill-facturado{background:#0f766e;color:white}.ppto-pill-cancelado{background:#991b1b;color:white}.ppto-pill-pago{background:#854d0e;color:white}
+.ppto-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}.ppto-action{border:0;border-radius:8px;padding:8px 10px;font-size:11px;font-weight:900;cursor:pointer;color:white}.ppto-edit{background:#475569}.ppto-send{background:#1d4ed8}.ppto-cancel{background:#991b1b}.ppto-approve{background:#15803d}.ppto-links{display:flex;flex-direction:column;align-items:flex-end;gap:7px}.ppto-action-link{border:0;background:transparent;color:var(--inf-azul);font-size:12px;font-weight:900;text-decoration:none;cursor:pointer;padding:2px}
+@media(max-width:600px){.ppto-card{padding:10px}.ppto-links{width:100%;flex-direction:row;justify-content:flex-end}.ppto-actions .ppto-action{flex:1;min-width:110px}}

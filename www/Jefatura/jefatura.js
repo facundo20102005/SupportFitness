@@ -81,6 +81,13 @@ function esMotivoPresentivo(motivo) {
 
 // ── API con timeout (FIX: evita spinners infinitos) ────────
 async function llamarAPI(obj, timeoutMs = 20000) {
+    // El token de sesión se adjunta automáticamente a las llamadas de Jefatura.
+    const sesionAdmin = sessionStorage.getItem('sf_admin_token');
+    if (sesionAdmin && obj && obj.payload && typeof obj.payload === 'object') {
+        obj = { ...obj, payload: { ...obj.payload, tokenAdmin: sesionAdmin } };
+    } else if (sesionAdmin && obj && (!obj.payload || typeof obj.payload !== 'object')) {
+        obj = { ...obj, payload: { tokenAdmin: sesionAdmin } };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -94,6 +101,11 @@ async function llamarAPI(obj, timeoutMs = 20000) {
         clearTimeout(timer);
         const result = await resp.json();
         if (result.status === "success") return result.data;
+        // Sesión vencida, revocada o inválida: se cierra y se vuelve a pedir la contraseña.
+        if (/^AUTH_/.test(result.code || '') && obj && obj.accion !== 'verificarPassword') {
+            _limpiarSesionAdmin();
+            if (typeof _mostrarModalPass === 'function') _mostrarModalPass();
+        }
         throw new Error(result.message || "Error del servidor");
     } catch(e) {
         clearTimeout(timer);
@@ -103,31 +115,34 @@ async function llamarAPI(obj, timeoutMs = 20000) {
 }
 
 // ── Auth con expiración (FIX: no queda sesión abierta para siempre) ──
-const AUTH_KEY    = 'sf_jefatura_auth';
-const AUTH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 días
+const AUTH_KEY = 'sf_jefatura_auth';
+const AUTH_TTL_MS = 8 * 60 * 60 * 1000;
 
 function _tieneAcceso() {
     try {
-        // FIX: localStorage persiste 30 días aunque se cierre el navegador
-        const raw = localStorage.getItem(AUTH_KEY);
-        if (!raw) {
-            // Compatibilidad hacia atrás: sesión vieja en sessionStorage
-            const rawSS = sessionStorage.getItem(AUTH_KEY);
-            if (!rawSS) return false;
-            const { expiry: expSS } = JSON.parse(rawSS);
-            if (Date.now() > expSS) { sessionStorage.removeItem(AUTH_KEY); return false; }
-            return true;
-        }
-        const { expiry } = JSON.parse(raw);
-        if (Date.now() > expiry) { localStorage.removeItem(AUTH_KEY); return false; }
+        const raw = sessionStorage.getItem(AUTH_KEY);
+        const token = sessionStorage.getItem('sf_admin_token');
+        if (!raw || !token) return false;
+        const data = JSON.parse(raw);
+        if (Date.now() > data.expiry) { _limpiarSesionAdmin(); return false; }
         return true;
     } catch(e) { return false; }
 }
 
-function _guardarAcceso() {
-    // localStorage: persiste 30 días, sobrevive al cierre de pestañas/navegador
-    localStorage.setItem(AUTH_KEY, JSON.stringify({ expiry: Date.now() + AUTH_TTL_MS }));
-    localStorage.setItem("auth_jefatura", "true"); // compatibilidad
+function _guardarAcceso(res) {
+    sessionStorage.setItem(AUTH_KEY, JSON.stringify({ expiry: Date.now() + AUTH_TTL_MS, rol: res.rol || (res.isJefe ? 'JEFE' : 'ADMIN') }));
+    sessionStorage.setItem('sf_admin_token', res.tokenAdmin);
+    sessionStorage.setItem('sf_admin_rol', res.rol || (res.isJefe ? 'JEFE' : 'ADMIN'));
+    localStorage.setItem('auth_jefatura', 'true'); // compatibilidad visual heredada; no autoriza operaciones.
+}
+
+function _limpiarSesionAdmin() {
+    const token = sessionStorage.getItem('sf_admin_token');
+    if (token) fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ accion: 'cerrarSesionAdmin', payload: { tokenAdmin: token } }), redirect: 'follow' }).catch(() => {});
+    sessionStorage.removeItem(AUTH_KEY);
+    sessionStorage.removeItem('sf_admin_token');
+    sessionStorage.removeItem('sf_admin_rol');
+    localStorage.removeItem('auth_jefatura');
 }
 
 // ── Verificación de acceso ────────────────────────────────
@@ -144,11 +159,13 @@ async function verificarAcceso() {
 
     try {
         const res = await llamarAPI({ accion: "verificarPassword", payload: { pass, destino: "jefatura" } });
-        if (res && res.ok) {
-            _guardarAcceso();
+        if (res && res.ok && res.tokenAdmin) {
+            _guardarAcceso(res);
             _ocultarModalPass();
             iniciarJefatura();
         } else {
+            // Si el servidor bloqueó por demasiados intentos, se muestra el motivo real.
+            if (res && res.bloqueado && res.error) errEl.innerText = '⛔ ' + res.error;
             errEl.style.display     = 'block';
             loadingEl.style.display = 'none';
             if (btnEl) { btnEl.disabled = false; btnEl.style.opacity = '1'; }
@@ -1031,4 +1048,4 @@ function activarBotonHistorial() {
     btn.style.cssText = 'background:#0f9d58; color:white; opacity:1; cursor:pointer;';
     btn.innerText = '📅 Historial Anual';
     btn.onclick = () => abrirRegistroAnual();
-}
+}
