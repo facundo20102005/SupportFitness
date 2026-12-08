@@ -426,19 +426,33 @@ function renderizarAbonos() {
         }
  
         let htmlPrecio = "";
-        if (String(a.tipoFact).trim().toUpperCase() === "A") {
-            let pIva = pBase * 0.21;
-            let pFinal = pBase + pIva;
+        const tipoFactura = String(a.tipoFact).trim().toUpperCase();
+        const precioVisible = formatearPrecioVisible(pBase);
+        // En facturas A, ARCA recibe la base imponible; el IVA y el total
+        // quedan únicamente como información visual secundaria.
+        const importeArca = formatearImporteParaCopia(pBase);
+        const precioTocable = `
+            <button type="button" class="abono-precio-copiable"
+                    onclick="copiarAlPortapapeles('${importeArca}', 'Importe ${importeArca} copiado para ARCA')"
+                    title="Tocar para copiar ${importeArca} en formato ARCA"
+                    aria-label="Copiar importe ${importeArca} para ARCA">
+                $${precioVisible}
+            </button>`;
+
+        if (tipoFactura === "A") {
+            const pIva = pBase * 0.21;
+            const pFinal = pBase + pIva;
             htmlPrecio = `
-                <div style="background:#f8f9fa; padding:10px; border-radius:8px; border:1px dashed #ccc; margin-top:8px; display:inline-block; min-width: 200px;">
-                    <div style="font-size:13px; color:#5f6368; display:flex; justify-content:space-between;">Base (ARCA): <b>$${pBase.toLocaleString('es-AR', {minimumFractionDigits:2})}</b></div>
-                    <div style="font-size:12px; color:#d93025; display:flex; justify-content:space-between; margin-top:2px;">IVA (21%): <span>$${pIva.toLocaleString('es-AR', {minimumFractionDigits:2})}</span></div>
+                <div style="background:#f8f9fa; padding:10px 12px; border-radius:8px; border:1px solid #d9e0ea; margin-top:8px; display:inline-block; min-width:210px;">
+                    <div style="font-size:11px; color:#667085; font-weight:700; margin-bottom:2px;">BASE IMPONIBLE · TOCAR PARA COPIAR EN ARCA</div>
+                    <div style="margin-bottom:7px;">${precioTocable} <span style="font-size:11px; color:#667085; font-weight:700;">(A)</span></div>
+                    <div style="font-size:12px; color:#d93025; display:flex; justify-content:space-between;">IVA (21%): <span>$${pIva.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</span></div>
                     <div style="border-top:1px solid #ddd; margin:5px 0;"></div>
-                    <div style="font-size:16px; color:#1a73e8; display:flex; justify-content:space-between; align-items:center;">Total Final: <b>$${pFinal.toLocaleString('es-AR', {minimumFractionDigits:2})} (A)</b></div>
+                    <div style="font-size:12px; color:#667085; display:flex; justify-content:space-between;">Total con IVA: <b style="color:#475467;">$${pFinal.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2})}</b></div>
                 </div>
             `;
         } else {
-            htmlPrecio = `<b style="font-size: 18px; color: #1a73e8;">$${pBase.toLocaleString('es-AR')}</b> (${a.tipoFact}) ${badgePrecioHistorico}`;
+            htmlPrecio = `${precioTocable} <span style="font-size:12px; color:#cbd5e1; font-weight:700;">(${a.tipoFact})</span> ${badgePrecioHistorico}`;
         }
  
         let mostrarBtnAumento = esMonthDeAumento(a.mesIncrem, mesActualNombre) || esMesPostAumento(a.mesIncrem, mesActualNombre);
@@ -471,10 +485,16 @@ function renderizarAbonos() {
                 </div>
                 ${sectorAbonoActual !== 'completado' ? btnHistorialPrecios : ''}
                 ${sectorAbonoActual === 'facturar' ? `
-                    <button onclick="copiarAlPortapapeles('${textoMantenimiento}', 'Detalle de Factura copiado')"
-                            class="btn-mini" style="margin-top:10px; background:#f4f6f9; color:#475467; border:1px solid #e0e0e0;">
-                        📋 Copiar Detalle Factura
-                    </button>` : ''}
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                        <button type="button" data-texto-base="${escaparAtributoAbono(textoMantenimiento)}" onclick="copiarDetalleFactura(${a.orden}, '${idMes}', this)"
+                                class="btn-mini" style="background:#f4f6f9; color:#475467; border:1px solid #e0e0e0;">
+                            📋 Copiar Detalle Factura
+                        </button>
+                        <button type="button" data-texto-base="${escaparAtributoAbono(textoMantenimiento)}" onclick="editarYCopiarDetalleFactura(${a.orden}, '${idMes}', this)"
+                                class="btn-mini" style="background:transparent; color:#667085; border:1px solid #d0d5dd;">
+                            ✏️ Editar texto
+                        </button>
+                    </div>` : ''}
             </div>
 
             <div class="abono-body">
@@ -552,9 +572,154 @@ function esMesPostAumento(mesIncrem, mesActualNombre) {
     // Da "true" en el mes inmediatamente posterior al aviso (Ej: Aviso en Mayo -> True en Junio)
     return idxActual === (idxIncrem + 1) % 12 || idxActual === (idxIncrem + 7) % 12;
 }
-function copiarAlPortapapeles(texto, msgExito) {
-    navigator.clipboard.writeText(texto);
-    mostrarMensaje(msgExito, 'exito');
+function escaparAtributoAbono(texto) {
+    return String(texto).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function claveDetalleFacturaAbono(orden, idMes) {
+    return `sf_detalle_factura_${orden}_${String(idMes).replace(/[^0-9]/g, '_')}`;
+}
+
+function obtenerDetalleFacturaAbono(orden, idMes, boton) {
+    const clave = claveDetalleFacturaAbono(orden, idMes);
+    const textoBase = boton?.dataset?.textoBase || '';
+    try { return localStorage.getItem(clave) || textoBase; }
+    catch (e) { return textoBase; }
+}
+
+function copiarDetalleFactura(orden, idMes, boton) {
+    const texto = obtenerDetalleFacturaAbono(orden, idMes, boton).trim();
+    if (!texto) return;
+    copiarAlPortapapeles(texto, '', true);
+}
+
+function editarYCopiarDetalleFactura(orden, idMes, boton) {
+    const clave = claveDetalleFacturaAbono(orden, idMes);
+    const textoActual = obtenerDetalleFacturaAbono(orden, idMes, boton);
+    abrirEditorDetalleFacturaAbono(textoActual).then(textoEditado => {
+        if (textoEditado === null) return;
+        const limpio = textoEditado.trim();
+        if (!limpio) {
+            mostrarMensaje('El detalle no puede quedar vacío.', 'error');
+            return;
+        }
+        try { localStorage.setItem(clave, limpio); } catch (e) { /* La copia sigue disponible aunque no se pueda guardar. */ }
+        copiarAlPortapapeles(limpio, '', true);
+    });
+}
+
+// Editor integrado: reemplaza el prompt nativo del navegador.
+function abrirEditorDetalleFacturaAbono(textoInicial) {
+    return new Promise(resolve => {
+        let overlay = document.getElementById('sf-editor-detalle-factura');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'sf-editor-detalle-factura';
+            overlay.style.cssText = `
+                position:fixed; inset:0; z-index:100050; display:none; align-items:center; justify-content:center;
+                padding:18px; box-sizing:border-box; background:rgba(5,8,16,.76); backdrop-filter:blur(7px);
+            `;
+            overlay.innerHTML = `
+                <section role="dialog" aria-modal="true" aria-labelledby="sf-editor-titulo" style="
+                    width:min(560px,100%); max-height:min(88vh,760px); overflow:auto; box-sizing:border-box;
+                    color:#e8edf7; background:#1b2030; border:1px solid #343d52; border-radius:18px;
+                    box-shadow:0 24px 80px rgba(0,0,0,.48);">
+                    <header style="padding:20px 22px 15px; border-bottom:1px solid #30394b;">
+                        <div style="display:flex; align-items:center; gap:10px;">
+                            <span style="width:38px;height:38px;display:grid;place-items:center;border-radius:11px;background:rgba(37,120,235,.16);font-size:19px;">✏️</span>
+                            <div style="min-width:0;">
+                                <h2 id="sf-editor-titulo" style="margin:0;font-size:17px;font-weight:800;color:#f4f7fc;">Editar detalle de factura</h2>
+                                <p style="margin:4px 0 0;color:#9ca9bd;font-size:12px;">Personalizá el concepto que vas a copiar para ARCA</p>
+                            </div>
+                            <button type="button" data-sf-cerrar aria-label="Cerrar" style="margin-left:auto;border:0;background:transparent;color:#9ca9bd;font-size:23px;cursor:pointer;padding:3px 7px;">×</button>
+                        </div>
+                    </header>
+                    <div style="padding:18px 22px 20px;">
+                        <label for="sf-editor-texto" style="display:block;margin-bottom:8px;font-size:12px;font-weight:800;color:#c3cddd;">DETALLE / DESCRIPCIÓN</label>
+                        <textarea id="sf-editor-texto" rows="5" style="display:block;width:100%;min-height:130px;box-sizing:border-box;resize:vertical;padding:13px 14px;border:1px solid #46536b;border-radius:11px;outline:none;background:#111827;color:#f1f5fb;font:500 14px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;"> </textarea>
+                        <div style="display:flex;justify-content:space-between;gap:10px;margin-top:7px;color:#8290a6;font-size:11px;">
+                            <span>El texto se guarda para este gimnasio y período.</span><span id="sf-editor-contador">0 caracteres</span>
+                        </div>
+                        <div style="margin-top:17px;padding:12px 13px;border:1px solid #354158;border-radius:11px;background:#151b29;">
+                            <div style="margin-bottom:6px;color:#8fa0ba;font-size:10px;font-weight:800;letter-spacing:.7px;">VISTA PREVIA</div>
+                            <div id="sf-editor-preview" style="color:#dce5f3;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+                        </div>
+                    </div>
+                    <footer style="display:flex;justify-content:flex-end;gap:9px;padding:14px 22px 19px;border-top:1px solid #30394b;">
+                        <button type="button" data-sf-cancelar style="padding:10px 17px;border:1px solid #46536b;border-radius:10px;background:#252d3e;color:#d3dbea;font-size:13px;font-weight:750;cursor:pointer;">Cancelar</button>
+                        <button type="button" data-sf-guardar style="padding:10px 18px;border:0;border-radius:10px;background:linear-gradient(135deg,#2784f5,#1765d1);color:white;font-size:13px;font-weight:850;box-shadow:0 5px 16px rgba(24,105,220,.25);cursor:pointer;">💾 Guardar y copiar</button>
+                    </footer>
+                </section>`;
+            document.body.appendChild(overlay);
+        }
+        const textarea = overlay.querySelector('#sf-editor-texto');
+        const preview = overlay.querySelector('#sf-editor-preview');
+        const contador = overlay.querySelector('#sf-editor-contador');
+        const btnGuardar = overlay.querySelector('[data-sf-guardar]');
+        const btnCancelar = overlay.querySelector('[data-sf-cancelar]');
+        const btnCerrar = overlay.querySelector('[data-sf-cerrar]');
+        const anteriorOverflow = document.body.style.overflow;
+        let terminado = false;
+        const actualizar = () => {
+            preview.textContent = textarea.value.trim() || 'La vista previa aparecerá acá…';
+            contador.textContent = `${textarea.value.length} caracteres`;
+            btnGuardar.disabled = !textarea.value.trim();
+            btnGuardar.style.opacity = btnGuardar.disabled ? '.5' : '1';
+        };
+        const cerrar = valor => {
+            if (terminado) return;
+            terminado = true;
+            overlay.style.display = 'none';
+            document.body.style.overflow = anteriorOverflow;
+            document.removeEventListener('keydown', manejarTecla);
+            resolve(valor);
+        };
+        const manejarTecla = e => {
+            if (e.key === 'Escape') cerrar(null);
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !btnGuardar.disabled) cerrar(textarea.value);
+        };
+        textarea.value = String(textoInicial || '');
+        actualizar();
+        textarea.oninput = actualizar;
+        btnGuardar.onclick = () => { if (!btnGuardar.disabled) cerrar(textarea.value); };
+        btnCancelar.onclick = btnCerrar.onclick = () => cerrar(null);
+        overlay.onclick = e => { if (e.target === overlay) cerrar(null); };
+        document.body.style.overflow = 'hidden';
+        overlay.style.display = 'flex';
+        document.addEventListener('keydown', manejarTecla);
+        setTimeout(() => { textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length); }, 40);
+    });
+}
+
+function formatearImporteParaArca(valor) {
+    const numero = Number(valor);
+    if (!Number.isFinite(numero)) return '';
+    // Sin separador de miles; conserva centavos cuando existen y usa coma decimal.
+    return numero.toFixed(2).replace(/,00$/, '').replace('.', ',');
+}
+
+function formatearPrecioVisible(valor) {
+    const numero = Number(valor);
+    if (!Number.isFinite(numero)) return '0';
+    return numero.toLocaleString('es-AR', {
+        minimumFractionDigits: Number.isInteger(numero) ? 0 : 2,
+        maximumFractionDigits: 2
+    });
+}
+
+function formatearImporteParaCopia(valor) {
+    const numero = Number(valor);
+    if (!Number.isFinite(numero)) return '';
+    // ARCA recibe el importe sin símbolo ni separador de miles.
+    // Si el precio tiene centavos, se conserva la parte decimal con coma.
+    return Number.isInteger(numero) ? String(numero) : numero.toFixed(2).replace('.', ',');
+}
+
+function copiarAlPortapapeles(texto, msgExito, silencioso = false) {
+    navigator.clipboard.writeText(String(texto)).then(
+        () => { if (!silencioso && msgExito) mostrarMensaje(msgExito, 'exito'); },
+        () => mostrarMensaje('No se pudo copiar. Revisá los permisos del navegador.', 'error')
+    );
 }
 
 function guardarFacturaAbono(orden, idMes) {

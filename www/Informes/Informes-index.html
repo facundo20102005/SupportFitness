@@ -24,7 +24,7 @@
     <!-- ORDEN ESTRICTO DE CARGA -->
     <script src="inf-config.js?v=20" defer></script>
     <script src="inf-api.js?v=20" defer></script>
-    <script src="inf-abonos.js?v=20" defer></script>
+    <script src="inf-abonos.js?v=22" defer></script>
     <script src="inf-docs.js?v=33" defer></script>
     <script src="inf-reparaciones.js?v=20" defer></script>
     <script src="inf-ui.js?v=28" defer></script>
@@ -735,6 +735,9 @@
         .inp-factura::placeholder { color: var(--inf-muted); font-weight: 600; font-size: 14px; }
         .abono-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
         .btn-facturar { flex:1; min-width:80px; background: var(--inf-azul); color:white; border:none; padding:12px; border-radius:10px; font-weight:900; cursor:pointer; box-shadow:0 3px 10px rgba(26,115,232,0.3); transition:all 0.2s; }
+        .abono-precio-copiable { border:0; background:transparent; color:#60a5fa; font-size:19px; line-height:1.25; font-weight:900; letter-spacing:.1px; padding:0; margin:0; cursor:pointer; text-align:left; font-variant-numeric:tabular-nums; }
+        .abono-precio-copiable:active { opacity:.7; transform:scale(.98); }
+        .abono-precio-copiable:focus-visible { outline:2px solid #60a5fa; outline-offset:3px; border-radius:4px; }
         .btn-enviar   { flex:1; min-width:80px; background: var(--inf-verde); color:white; border:none; padding:12px; border-radius:10px; font-weight:900; cursor:pointer; box-shadow:0 3px 10px rgba(15,157,88,0.3); transition:all 0.2s; }
         .btn-copiar   { flex:1; min-width:80px; background: rgba(245,158,11,0.15); color:#b45309; border:1.5px solid rgba(245,158,11,0.4); padding:12px; border-radius:10px; font-weight:900; cursor:pointer; transition:all 0.2s; }
         .btn-mini     { padding:7px 11px; border-radius:8px; font-weight:800; font-size:12px; cursor:pointer; border:none; transition:all 0.2s; -webkit-tap-highlight-color:transparent; }
