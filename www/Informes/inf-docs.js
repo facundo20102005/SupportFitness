@@ -236,8 +236,8 @@ async function guardarDocumento() {
             }
             window._ultimoPresupuestoPDF = pdfResult;
             _guardarDocumentoLocal(payloadDoc.datos, payloadDoc.hoja);
-            mostrarMensaje('✅ Presupuesto emitido y guardado en Presupuestos Support.', 'exito');
-            cargarHistorialPresupuestosEmitidos();
+            // En presupuestos, al finalizar se abrirá directamente el historial.
+            // Se evita mostrar el aviso verde intermedio para no duplicar notificaciones.
             // La visita queda fuera de la lista de presupuestables sólo después
             // de que el PDF se haya creado correctamente.
             if (typeof cargarDatosBase === 'function') {
@@ -274,20 +274,33 @@ async function guardarDocumento() {
         if(detBurbujas) detBurbujas.style.display = 'none';
         
         agregarItem();
-        mostrarMensaje(avisoPDF || (modoApp === 'presupuestos' && !_editadoId ? '✅ Presupuesto creado y archivado en Drive.' : '✅ Guardado exitosamente.'), avisoPDF ? 'error' : 'exito');
+        // Los presupuestos nuevos se confirman visualmente desde el historial;
+        // no mostramos el toast verde inferior ni el panel de acciones rápidas.
+        if (modoApp !== 'presupuestos' || avisoPDF) {
+            mostrarMensaje(avisoPDF || '✅ Guardado exitosamente.', avisoPDF ? 'error' : 'exito');
+        }
 
         // Usar el id que ya tenemos en el payload (el backend devuelve string, no objeto con id)
         const nuevoId = payloadDoc.datos.id;
         const accesoPDF = document.getElementById('acceso-rapido-pdf');
         const btnPDF    = document.getElementById('btn-rapido-pdf');
         const btnMail   = document.getElementById('btn-rapido-mail');
-        if (accesoPDF && nuevoId) {
+        if (accesoPDF && modoApp === 'presupuestos') {
+            accesoPDF.style.display = 'none';
+        } else if (accesoPDF && nuevoId) {
             accesoPDF.style.display = 'block';
             if (btnPDF)  btnPDF.onclick  = (e) => abrirVistaPresupuesto(nuevoId, e.currentTarget);
             if (btnMail) btnMail.onclick = () => prepararMail(nuevoId);
         }
-        if (modoApp === 'presupuestos' && typeof cargarHistorialPresupuestosEmitidos === 'function') cargarHistorialPresupuestosEmitidos();
-        setTimeout(() => switchTab(modoApp === 'presupuestos' ? 'crear' : 'creados'), 450);
+        if (modoApp === 'presupuestos') {
+            // Abre el historial directamente; switchTab carga la lista actualizada.
+            setTimeout(() => {
+                switchTab('historial-presupuestos');
+                document.getElementById('historial-presupuestos-emitidos')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 180);
+        } else {
+            setTimeout(() => switchTab('creados'), 450);
+        }
     } catch (e) {
         const msg = e?.message || String(e) || 'Error desconocido';
         // [debug removed] console.error('guardarDocumento error:', e...)
