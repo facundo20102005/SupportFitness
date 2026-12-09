@@ -1386,6 +1386,7 @@ function _ocultarProgressPDF(btnEl) {
 
 // Historial persistente de PDFs generados. La fuente es la hoja Presupuestos_Emitidos.
 async function cargarHistorialPresupuestosEmitidos() {
+    if (!window._ordenHistorialPresupuestos) window._ordenHistorialPresupuestos = 'desc';
     const cont = document.getElementById('lista-historial-presupuestos-emitidos');
     if (!cont || modoApp !== 'presupuestos') return;
     cont.innerHTML = '<div style="padding:10px 0;color:var(--inf-muted);font-size:13px;">Cargando presupuestos...</div>';
@@ -1460,8 +1461,21 @@ function _renderizarHistorialPresupuestosEmitidos() {
             (estadoFiltro === 'Cancelado' && esCancelado);
         return coincideEstado && terminos.every(t=>busqueda.includes(t));
     });
+    // Ordena por fecha y hora real de creación cuando está disponible.
+    // Si dos presupuestos tienen la misma fecha, el más nuevo queda primero.
     const orden=window._ordenHistorialPresupuestos||'desc';
-    rows.sort((a,b)=>{const da=_fechaPptoDate(a.fecha),db=_fechaPptoDate(b.fecha);const delta=(da?da.getTime():0)-(db?db.getTime():0);return orden==='asc'?delta:-delta;});
+    const marcaTiempo = r => {
+        const ts = Number(r.ordenTs || 0);
+        if (ts > 0) return ts;
+        const d = _fechaPptoDate(r.fecha);
+        return d ? d.getTime() : 0;
+    };
+    rows.sort((a,b)=>{
+        const delta = marcaTiempo(a) - marcaTiempo(b);
+        if (delta !== 0) return orden === 'asc' ? delta : -delta;
+        // Desempate estable para que el orden no cambie entre renderizados.
+        return String(a.id||'').localeCompare(String(b.id||'')) * (orden === 'asc' ? 1 : -1);
+    });
     const contador=document.getElementById('contador-historial-presupuestos');
     if(contador) contador.textContent=q?`${rows.length} de ${todas.length} presupuestos encontrados`:`${rows.length} presupuestos activos`;
     if(!rows.length){cont.innerHTML='<div style="padding:18px;text-align:center;color:var(--inf-muted);font-size:13px;border:1px dashed var(--inf-border);border-radius:10px;">No se encontraron presupuestos con esa búsqueda.</div>';return;}
